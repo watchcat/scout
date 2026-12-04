@@ -1,0 +1,173 @@
+//! Who is asking, and which targets that role may be sent to.
+
+use super::target::{Can, Price, Target};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Who is asking the model. The side calls keep the names `/metrics` has
+/// always counted them under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Role {
+    Main,
+    Flight,
+    WrapUp,
+    Title,
+    Continuation,
+    Extract,
+    Photo,
+    Page,
+    Delivery,
+}
+
+impl Role {
+    pub const ALL: [Role; 9] =
+        [Role::Main, Role::Flight, Role::WrapUp, Role::Title, Role::Continuation, Role::Extract, Role::Photo, Role::Page, Role::Delivery];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Main => "main",
+            Role::Flight => "flight",
+            Role::WrapUp => "wrap_up",
+            Role::Title => "title",
+            Role::Continuation => "continuation",
+            Role::Extract => "extract",
+            Role::Photo => "photo",
+            Role::Page => "page",
+            Role::Delivery => "delivery",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Role> {
+        Role::ALL.into_iter().find(|role| role.as_str() == name)
+    }
+
+    /// A tool-less, one-question call, as against an agent's turn.
+    pub fn is_side(self) -> bool {
+        !matches!(self, Role::Main | Role::Flight | Role::WrapUp)
+    }
+
+    /// What a target must be able to do to serve this role. In the code
+    /// and not the config file: the code is what calls tools and sends
+    /// pictures.
+    pub fn needs(self) -> &'static [Can] {
+        match self {
+            Role::Main | Role::Flight => &[Can::Tools],
+            Role::Photo | Role::Page => &[Can::Images],
+            _ => &[],
+        }
+    }
+}
+
+/// One stop on a role's way: a target, the tier it came from, and how
+/// that tier was picked — `default`, `fallback` or `fixed`.
+#[derive(Clone)]
+pub struct Hop {
+    pub target: Arc<Target>,
+    pub tier: String,
+    pub picked: &'static str,
+}
+
+/// Every role's targets, in the order they are tried.
+pub struct Routes {
+    by_role: HashMap<Role, Vec<Hop>>,
+}
+
+impl Routes {
+    pub fn new(by_role: HashMap<Role, Vec<Hop>>) -> Self {
+        Self { by_role }
+    }
+
+    pub fn of(&self, role: Role) -> &[Hop] {
+        self.by_role.get(&role).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// One target for every role: a tool run outside Scout, and the tests.
+    pub fn single(base_url: &str, api_key: &str, model: &str) -> anyhow::Result<Self> {
+        let target = Arc::new(Target::chat(model, base_url, api_key, model, &[Can::Tools, Can::Images], Price::default())?);
+        Ok(Self::new(Role::ALL.into_iter().map(|role| (role, vec![fixed(&target)])).collect()))
+    }
+
+    /// The routes today's variables describe: `LLM_*` for the agents,
+    /// `FLIGHT_MODEL` for the flight desk, `SIDE_LLM_*` for the side
+    /// calls. No prices are known here, so every cost is zero.
+    pub fn legacy(cfg: &crate::config::Config) -> anyhow::Result<Self> {
+        let all = [Can::Tools, Can::Images];
+        let main = Arc::new(Target::chat(&cfg.llm_model, &cfg.llm_base_url, &cfg.llm_api_key, &cfg.llm_model, &all, Price::default())?);
+        let flight = if cfg.flight_model == cfg.llm_model {
+            main.clone()
+        } else {
+            Arc::new(Target::chat(&cfg.flight_model, &cfg.llm_base_url, &cfg.llm_api_key, &cfg.flight_model, &all, Price::default())?)
+        };
+        let side = match &cfg.side_llm {
+            Some(s) => Arc::new(Target::chat(&s.model, &s.base_url, &s.api_key, &s.model, &all, Price::default())?),
+            None => main.clone(),
+        };
+        Ok(Self::new(
+            Role::ALL
+                .into_iter()
+                .map(|role| {
+                    let target = match role {
+                        Role::Main | Role::WrapUp => &main,
+                        Role::Flight => &flight,
+                        _ => &side,
+                    };
+                    (role, vec![fixed(target)])
+                })
+                .collect(),
+        ))
+    }
+}
+
+fn fixed(target: &Arc<Target>) -> Hop {
+    Hop { target: target.clone(), tier: "legacy".to_string(), picked: "fixed" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> crate::config::Config {
+        let dir = tempfile::tempdir().unwrap();
+        crate::config::Config::for_test(dir.path().join("r.duckdb").to_str().unwrap())
+    }
+
+    #[test]
+    fn every_side_call_name_is_a_role() {
+        use crate::agent::*;
+        for call in [SIDE_TITLE, SIDE_CONTINUATION, SIDE_EXTRACT, SIDE_PHOTO, SIDE_PAGE, SIDE_DELIVERY] {
+            let role = Role::named(call).unwrap_or_else(|| panic!("{call} names no role"));
+            assert!(role.is_side());
+            assert_eq!(role.as_str(), call);
+        }
+        assert!(!Role::Main.is_side() && !Role::Flight.is_side() && !Role::WrapUp.is_side());
+    }
+
+    #[test]
+    fn todays_variables_give_every_role_one_target() {
+        let mut cfg = cfg();
+        cfg.llm_model = "main-model".into();
+        cfg.flight_model = "flight-model".into();
+        cfg.side_llm = Some(crate::config::SideLlm { api_key: "sk".into(), base_url: "https://other.example/v1".into(), model: "side-model".into() });
+
+        let routes = Routes::legacy(&cfg).unwrap();
+
+        let model_of = |role| {
+            let hops = routes.of(role);
+            assert_eq!(hops.len(), 1, "{role:?}");
+            assert_eq!((hops[0].tier.as_str(), hops[0].picked), ("legacy", "fixed"));
+            (hops[0].target.model.clone(), hops[0].target.provider.clone())
+        };
+        assert_eq!(model_of(Role::Main).0, "main-model");
+        assert_eq!(model_of(Role::WrapUp).0, "main-model");
+        assert_eq!(model_of(Role::Flight).0, "flight-model");
+        assert_eq!(model_of(Role::Title), ("side-model".to_string(), "other.example".to_string()));
+        assert_eq!(model_of(Role::Delivery).0, "side-model");
+    }
+
+    #[test]
+    fn with_no_side_model_the_side_calls_share_the_main_target() {
+        let routes = Routes::legacy(&cfg()).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&routes.of(Role::Main)[0].target, &routes.of(Role::Title)[0].target));
+        assert!(std::sync::Arc::ptr_eq(&routes.of(Role::Main)[0].target, &routes.of(Role::Flight)[0].target));
+    }
+}

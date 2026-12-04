@@ -882,9 +882,10 @@ mod tests {
         // The model endpoint is a closed port, so the nested run dies on
         // its first call with nothing collected. That is the one case
         // where the tool errors instead of reporting.
-        use rig::client::CompletionClient;
-        let llm = crate::agent::llm_client("k", "http://127.0.0.1:1").unwrap();
-        let agent = llm.agent(crate::agent::DEFAULT_MODEL).preamble("test").default_max_turns(2).build();
+        let metrics: &'static crate::metrics::Metrics = Box::leak(Box::default());
+        let model = crate::llm::Gateway::for_tests("http://127.0.0.1:1", crate::agent::DEFAULT_MODEL)
+            .model(crate::llm::Role::Flight, crate::llm::Ctx::bare(metrics));
+        let agent = rig::agent::AgentBuilder::new(model).preamble("test").default_max_turns(2).build();
         let (events, _seen) = tokio::sync::mpsc::unbounded_channel();
         let tool = specialist(agent, events);
 

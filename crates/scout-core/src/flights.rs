@@ -14,7 +14,6 @@ use crate::tools::trips::{
     UpdateTripItemTool,
     UpdateTripSegmentTool,
 };
-use rig::client::CompletionClient;
 
 /// Model calls one flight question may take. A flexible return with a
 /// booking link is search, links, answer: three. Twelve leaves room for a
@@ -179,7 +178,8 @@ pub fn build_flight_agent(
     run: &scout_api::RunContext,
     facts: &[(String, String)],
     budget: std::sync::Arc<crate::tools::budget::FlightBudget>,
-) -> rig::agent::Agent<rig::providers::openai::completion::CompletionModel> {
+    observer: &std::sync::Arc<crate::observer::Observer>,
+) -> rig::agent::Agent<crate::llm::GatewayModel> {
     let (account_id, conversation_id) = (run.account_id, run.conversation_id);
     // Priced in the traveller's own currency, or Duffel's euros and
     // Ignav's dollars never get compared. Shared by search and finalise:
@@ -189,9 +189,8 @@ pub fn build_flight_agent(
         Some(market) => c.with_market(&market),
         None => c,
     });
-    let mut builder = d
-        .llm
-        .agent(&d.flight_model)
+    let model = d.gateway.model(crate::llm::Role::Flight, crate::llm::Ctx::of_run(d.metrics, account_id, observer));
+    let mut builder = rig::agent::AgentBuilder::new(model)
         .preamble(&flight_preamble(&available_tools(d)))
         .tool(crate::tools::duffel::FlightSearchTool {
             duffel: d.duffel.clone(),
@@ -259,7 +258,7 @@ pub fn ask_flights(
     facts: &[(String, String)],
     budget: std::sync::Arc<crate::tools::budget::FlightBudget>,
     observer: std::sync::Arc<crate::observer::Observer>,
-) -> Specialist<rig::providers::openai::completion::CompletionModel> {
+) -> Specialist<crate::llm::GatewayModel> {
     let markup = crate::agent::markup_rate(d);
     Specialist {
         name: "ask_flights",
@@ -276,7 +275,7 @@ pub fn ask_flights(
                       something a trip already holds. It returns findings - the real \
                       search and booking results - plus guidance on presenting them."
             .to_string(),
-        agent: build_flight_agent(d, run, facts, budget),
+        agent: build_flight_agent(d, run, facts, budget, &observer),
         observer,
         guidance: Box::new(move |findings: &[Finding]| guidance(findings, markup)),
         budget: SPECIALIST_BUDGET,

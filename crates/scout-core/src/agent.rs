@@ -10,8 +10,6 @@ use crate::tools::reminders::{CancelReminderTool, CreateReminderTool, ListRemind
 use crate::tools::secondhand::{effective_sites, SecondhandSearchTool};
 use crate::tools::watch::{ListWatchesTool, StopWatchTool, WatchPriceTool};
 use anyhow::Result;
-use rig::client::CompletionClient;
-use rig::providers::openai;
 
 /// The provider and model a deployment gets when `.env` names none:
 /// MiniMax and its M3. `Config::llm_base_url` and `Config::llm_model` are
@@ -223,32 +221,6 @@ Best per unit
 EUR 32.15 delivered - 3-pack, 28% less per wash
 https://www.example.nl/...";
 
-pub type LlmClient = openai::CompletionsClient;
-
-/// Note on timeouts: rig's HTTP client has none, so a stalled MiniMax stream
-/// would hang a request forever — which is how a user ended up staring at
-/// "comparing 5 offers per gram" with nothing after it. Handing rig our own
-/// configured client is not possible here (rig-core is on reqwest 0.12,
-/// this crate on 0.13, so the `Client` types are unrelated), so the guard
-/// lives in bot.rs instead, around the stream itself.
-///
-/// `base_url` comes from `Config::llm_base_url`: MiniMax unless `.env`
-/// says otherwise, which a self-hoster may point at another provider or a
-/// proxy of their own and which the tests point at a closed port.
-pub fn llm_client(api_key: &str, base_url: &str) -> Result<LlmClient> {
-    Ok(openai::CompletionsClient::builder()
-        .api_key(api_key)
-        .base_url(base_url)
-        .build()?)
-}
-
-/// A client and the model it is asked for: what a side call is built on.
-#[derive(Clone)]
-pub struct SideModel {
-    pub llm: LlmClient,
-    pub name: String,
-}
-
 /// The side calls, named as `/metrics` counts them.
 pub const SIDE_TITLE: &str = "title";
 pub const SIDE_CONTINUATION: &str = "continuation";
@@ -276,54 +248,47 @@ pub(crate) async fn side_call(
     preamble: &str,
     prompt: impl Into<rig::completion::Message> + Send,
 ) -> Result<String> {
-    side_call_with(&d.side, d.metrics, call, budget, preamble, prompt).await
+    side_call_with(&d.gateway, d.metrics, call, budget, preamble, prompt).await
 }
 
 /// `side_call` for a caller that cannot hold the deps: a rig tool owns its
 /// fields, and `AgentDeps` is only ever borrowed. Such a caller keeps the
-/// side model and the metrics and asks through this, so its call is built,
-/// bounded and counted as every other.
+/// gateway and the metrics and asks through this. The gateway times and
+/// counts the call under `call`'s role; what is left here is the budget
+/// and the answer's reasoning.
 pub(crate) async fn side_call_with(
-    side: &SideModel,
-    metrics: &crate::metrics::Metrics,
+    gateway: &std::sync::Arc<crate::llm::Gateway>,
+    metrics: &'static crate::metrics::Metrics,
     call: &'static str,
     budget: std::time::Duration,
     preamble: &str,
     prompt: impl Into<rig::completion::Message> + Send,
 ) -> Result<String> {
-    use rig::client::CompletionClient;
     use rig::completion::Prompt;
-    let agent = side.llm.agent(&side.name).preamble(preamble).build();
-    let started = std::time::Instant::now();
-    let (outcome, result) = match tokio::time::timeout(budget, agent.prompt(prompt).extended_details()).await {
-        Ok(Ok(response)) => {
-            metrics.side_call_tokens(call, &side.name, response.usage);
-            let text = crate::text::strip_thinking(&response.output);
+    let role = crate::llm::Role::named(call).expect("a side call's name is one of the roles");
+    // The budget covers every try on every target together: the gateway
+    // starts none it cannot finish, and the timeout below is the backstop.
+    let model = gateway.model(role, crate::llm::Ctx::bare(metrics)).until(std::time::Instant::now() + budget);
+    let agent = rig::agent::AgentBuilder::new(model).preamble(preamble).build();
+    match tokio::time::timeout(budget, agent.prompt(prompt)).await {
+        Ok(Ok(answer)) => {
+            let text = crate::text::strip_thinking(&answer);
             if text.trim().is_empty() {
-                ("empty", Err(anyhow::anyhow!("the model answered with nothing besides thinking")))
+                Err(anyhow::anyhow!("the model answered with nothing besides thinking"))
             } else {
-                ("ok", Ok(text))
+                Ok(text)
             }
         }
-        Ok(Err(e)) => ("failed", Err(e.into())),
-        Err(_) => ("timeout", Err(anyhow::anyhow!("the model did not answer in time"))),
-    };
-    metrics.side_call(call, &side.name, outcome, started.elapsed());
-    result
+        Ok(Err(e)) => Err(e.into()),
+        Err(_) => Err(anyhow::anyhow!("the model did not answer in time")),
+    }
 }
 
 /// Everything needed to assemble a per-request agent.
 pub struct AgentDeps {
-    pub llm: LlmClient,
-    /// The model every agent is built on; see `Config::llm_model`. Named
-    /// once here rather than in each builder, so changing the provider is
-    /// a change of `.env`.
-    pub model: String,
-    /// See `Config::flight_model`.
-    pub flight_model: String,
-    /// Where the tool-less side calls go — the main provider again, or the
-    /// one `Config::side_llm` names — and what to ask it for.
-    pub side: SideModel,
+    /// Every route to a model: the agents', the flight desk's and the side
+    /// calls'. See `llm`.
+    pub gateway: std::sync::Arc<crate::llm::Gateway>,
     pub kagi: KagiClient,
     /// Headless-Chrome fallback for pages plain HTTP cannot read.
     pub renderer: Option<crate::tools::browser::Renderer>,
@@ -650,9 +615,11 @@ A partial answer is what is wanted here - do not apologise and do not ask to con
 pub fn wrap_up_agent(
     d: &AgentDeps,
     facts: &[(String, String)],
-) -> rig::agent::Agent<openai::completion::CompletionModel> {
-    d.llm
-        .agent(&d.model)
+    account_id: i64,
+    observer: &std::sync::Arc<crate::observer::Observer>,
+) -> rig::agent::Agent<crate::llm::GatewayModel> {
+    let model = d.gateway.model(crate::llm::Role::WrapUp, crate::llm::Ctx::of_run(d.metrics, account_id, observer));
+    rig::agent::AgentBuilder::new(model)
         .preamble(&preamble_with_profile(facts, &available_tools(d)))
         .default_max_turns(1)
         .build()
@@ -725,7 +692,7 @@ pub fn build_agent(
     // `watch::deliver_to` worked it out, or nowhere.
     watch_to: Option<scout_api::ReplyTo>,
     observer: std::sync::Arc<crate::observer::Observer>,
-) -> rig::agent::Agent<openai::completion::CompletionModel> {
+) -> rig::agent::Agent<crate::llm::GatewayModel> {
     let account_id = run.account_id;
     // One allowance per request, shared by both searching tools.
     let budget = std::sync::Arc::new(crate::tools::budget::SearchBudget::default());
@@ -751,9 +718,8 @@ pub fn build_agent(
     // The same memo for `watch_price`, which reads a page too: a shop that
     // refused `fetch_page` in this request is not asked again for a watch.
     let shops_for_watches = shops.clone();
-    let mut builder = d
-        .llm
-        .agent(&d.model)
+    let model = d.gateway.model(crate::llm::Role::Main, crate::llm::Ctx::of_run(d.metrics, account_id, &observer));
+    let mut builder = rig::agent::AgentBuilder::new(model)
         .preamble(&preamble_with_profile(facts, &available_tools(d)))
         .tool(WebSearchTool {
             kagi: d.kagi.clone(),
@@ -842,16 +808,17 @@ mod tests {
 
     #[test]
     fn every_side_call_is_built_on_the_side_model_and_nowhere_else() {
-        // `side_call` builds the agent itself, so a site can only reach the
-        // main model by building its own — which is what this looks for,
-        // in the files whose model calls are side calls.
+        // A side call's file may hold the gateway to hand to `side_call_with`,
+        // as `tools/delivery.rs` does, but may not build a model on it —
+        // which is what this looks for, in the files whose model calls are
+        // side calls.
         for (name, src) in [
             ("vision.rs", include_str!("vision.rs")),
             ("inbox.rs", include_str!("inbox.rs")),
             ("tools/delivery.rs", include_str!("tools/delivery.rs")),
         ] {
             let src = &src[..src.find("#[cfg(test)]").unwrap_or(src.len())];
-            for forbidden in ["d.llm", "deps.llm", "d.model", "deps.model", ".agent("] {
+            for forbidden in ["gateway.model(", "AgentBuilder", ".agent("] {
                 assert!(!src.contains(forbidden), "{name} reaches a model past side_call: {forbidden}");
             }
         }
@@ -879,8 +846,8 @@ mod tests {
 
         assert!(err.to_string().contains("nothing besides thinking"), "{err}");
         let page = metrics.render();
-        assert!(page.contains("scout_side_calls_total{call=\"title\",model=\"thinker\",outcome=\"empty\"} 1\n"), "{page}");
-        assert!(page.contains("scout_side_call_tokens_total{call=\"title\",model=\"thinker\",kind=\"output\"} 9\n"), "paid for all the same: {page}");
+        assert!(page.contains("scout_model_calls_total{role=\"title\",provider=\"127.0.0.1\",model=\"thinker\",outcome=\"empty\"} 1\n"), "{page}");
+        assert!(page.contains("scout_model_call_tokens_total{role=\"title\",provider=\"127.0.0.1\",model=\"thinker\",kind=\"output\"} 9\n"), "paid for all the same: {page}");
     }
 
     /// A model stand-in that answers every completion with `answer` and
@@ -919,15 +886,19 @@ mod tests {
         assert!(String::from_utf8_lossy(&asked[0].body).contains("\"model\":\"side-model\""));
         let page = metrics.render();
         for line in [
-            "scout_side_calls_total{call=\"title\",model=\"side-model\",outcome=\"ok\"} 1",
-            "scout_side_call_tokens_total{call=\"title\",model=\"side-model\",kind=\"input\"} 7",
-            "scout_side_call_tokens_total{call=\"title\",model=\"side-model\",kind=\"cached\"} 2",
-            "scout_side_call_tokens_total{call=\"title\",model=\"side-model\",kind=\"output\"} 3",
-            "scout_side_call_tokens_total{call=\"title\",model=\"side-model\",kind=\"reasoning\"} 1",
+            "scout_model_calls_total{role=\"title\",provider=\"127.0.0.1\",model=\"side-model\",outcome=\"ok\"} 1",
+            "scout_model_call_tokens_total{role=\"title\",provider=\"127.0.0.1\",model=\"side-model\",kind=\"input\"} 7",
+            "scout_model_call_tokens_total{role=\"title\",provider=\"127.0.0.1\",model=\"side-model\",kind=\"cached\"} 2",
+            "scout_model_call_tokens_total{role=\"title\",provider=\"127.0.0.1\",model=\"side-model\",kind=\"output\"} 3",
+            "scout_model_call_tokens_total{role=\"title\",provider=\"127.0.0.1\",model=\"side-model\",kind=\"reasoning\"} 1",
         ] {
             assert!(page.contains(&format!("{line}\n")), "{line} is missing:\n{page}");
         }
-        assert!(page.contains("scout_side_call_ms_total{call=\"title\",model=\"side-model\"} "), "{page}");
+        assert!(page.contains("scout_model_call_ms_total{role=\"title\",provider=\"127.0.0.1\",model=\"side-model\"} "), "{page}");
+        // And the call has a row of its own, which no counter ever was.
+        let rows = core.store().model_calls().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].role.as_str(), rows[0].model.as_str(), rows[0].outcome.as_str(), rows[0].input_tokens), ("title", "side-model", "ok", 7));
     }
 
     #[tokio::test]
@@ -937,10 +908,10 @@ mod tests {
         // and asks through this: the same call, timed and counted the same.
         let side = wiremock::MockServer::start().await;
         model_saying(&side, "<think>reading the table</think>{\"delivers\": true}").await;
-        let model = SideModel { llm: llm_client("sk", &side.uri()).unwrap(), name: "side-model".into() };
+        let gateway = crate::llm::Gateway::for_tests(&side.uri(), "side-model");
         let metrics: &'static crate::metrics::Metrics = Box::leak(Box::default());
 
-        let answer = side_call_with(&model, metrics, SIDE_DELIVERY, TITLE_BUDGET, "One JSON object.", "Shop: shop.example")
+        let answer = side_call_with(&gateway, metrics, SIDE_DELIVERY, TITLE_BUDGET, "One JSON object.", "Shop: shop.example")
             .await
             .unwrap();
 
@@ -952,14 +923,13 @@ mod tests {
         assert!(body.contains("One JSON object.") && body.contains("Shop: shop.example"), "{body}");
         let page = metrics.render();
         for line in [
-            "scout_side_calls_total{call=\"delivery\",model=\"side-model\",outcome=\"ok\"} 1",
-            "scout_side_call_tokens_total{call=\"delivery\",model=\"side-model\",kind=\"input\"} 7",
-            "scout_side_call_tokens_total{call=\"delivery\",model=\"side-model\",kind=\"output\"} 3",
+            "scout_model_calls_total{role=\"delivery\",provider=\"127.0.0.1\",model=\"side-model\",outcome=\"ok\"} 1",
+            "scout_model_call_tokens_total{role=\"delivery\",provider=\"127.0.0.1\",model=\"side-model\",kind=\"input\"} 7",
+            "scout_model_call_tokens_total{role=\"delivery\",provider=\"127.0.0.1\",model=\"side-model\",kind=\"output\"} 3",
         ] {
             assert!(page.contains(&format!("{line}\n")), "{line} is missing:\n{page}");
         }
-        assert!(page.contains("scout_side_call_ms_total{call=\"delivery\",model=\"side-model\"} "), "{page}");
-        assert!(page.contains("page, delivery"), "the page's help names the call: {page}");
+        assert!(page.contains("scout_model_call_ms_total{role=\"delivery\",provider=\"127.0.0.1\",model=\"side-model\"} "), "{page}");
     }
 
     #[tokio::test]

@@ -362,7 +362,7 @@ async fn run_with(
         // model's own notes are the material: its reasoning already lists
         // the prices it confirmed.
         let notes = tail_chars(&format!("{thinking}\n\n{streamed}"), WRAP_UP_CONTEXT);
-        let wrap_up = wrap_up_agent(&core.deps, &facts);
+        let wrap_up = wrap_up_agent(&core.deps, &facts, account_id, observer);
         let asked = format!(
             "{WRAP_UP_NOTE}\nTell the user briefly that {reason}, then give the answer.\n\n\
              Your research notes so far:\n{notes}"
@@ -474,7 +474,7 @@ async fn run_with(
 /// and a repair or a wrap-up is a model call like any other. The history
 /// is extended with the turn, as `chat` extends it.
 async fn chat_counted(
-    agent: &rig::agent::Agent<rig::providers::openai::completion::CompletionModel>,
+    agent: &rig::agent::Agent<crate::llm::GatewayModel>,
     prompt: impl Into<LlmMessage> + Send,
     history: &mut Vec<LlmMessage>,
     observer: &crate::observer::Observer,
@@ -1300,6 +1300,22 @@ mod tests {
         assert!(ran.outcome.is_ok());
         assert_eq!(counted(ran.metrics, "scout_runs_total{outcome=\"answered\"}"), 1);
         assert!(!ran.metrics.render().contains("scout_provider_errors_total{"), "{}", ran.metrics.render());
+    }
+
+    #[tokio::test]
+    async fn a_run_leaves_a_row_for_each_model_call_it_made() {
+        let llm = minimax(streamed_text(&["Lisbon in May is warm."]), None).await;
+        let ran = a_run_against(&llm).await;
+        ran.outcome.as_ref().expect("the run answered");
+
+        let rows = ran.core.store().model_calls().unwrap();
+        let ours: Vec<_> = rows.iter().filter(|r| r.role == "main").collect();
+        assert_eq!(ours.len(), 1, "one streamed turn, one row: {rows:?}");
+        let (run, _) = ran.saved();
+        assert_eq!(ours[0].run_id, Some(run.id), "the row names its run");
+        assert_eq!((ours[0].account_id, ours[0].model.as_str(), ours[0].outcome.as_str()), (Some(ran.account_id), "the-configured-model", "ok"));
+        assert_eq!((ours[0].input_tokens, ours[0].output_tokens), (1, 1), "the stand-in's usage chunk");
+        assert!(ran.metrics.render().contains("scout_model_calls_total{role=\"main\",provider=\"127.0.0.1\",model=\"the-configured-model\",outcome=\"ok\"} 1\n"));
     }
 
     /// A core whose runs are counted on a set of the test's own, for the

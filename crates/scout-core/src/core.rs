@@ -129,24 +129,12 @@ impl Core {
             .timeout(Duration::from_secs(30))
             .build()?;
         let kagi = KagiClient::new(http.clone(), cfg.kagi_api_key.clone(), KAGI_API_BASE.to_string());
-        let llm = crate::agent::llm_client(&cfg.llm_api_key, &cfg.llm_base_url)?;
-        // The side calls' provider: the main one again unless `.env` names
-        // another. Said out loud, since nothing else would show which
-        // model a title came from.
-        let side = match &cfg.side_llm {
-            Some(s) => {
-                tracing::info!(model = %s.model, base_url = %s.base_url, "the side calls go to a second model");
-                // The same provider shares the main client's pool; another
-                // gets a client of its own.
-                let llm = if s.base_url == cfg.llm_base_url && s.api_key == cfg.llm_api_key {
-                    llm.clone()
-                } else {
-                    crate::agent::llm_client(&s.api_key, &s.base_url)?
-                };
-                crate::agent::SideModel { llm, name: s.model.clone() }
-            }
-            None => crate::agent::SideModel { llm: llm.clone(), name: cfg.llm_model.clone() },
-        };
+        // Said out loud, since nothing else would show which model a
+        // title came from.
+        if let Some(s) = &cfg.side_llm {
+            tracing::info!(model = %s.model, base_url = %s.base_url, "the side calls go to a second model");
+        }
+        let gateway = crate::llm::Gateway::new(crate::llm::Routes::legacy(&cfg)?, crate::llm::Limits::default(), Some(store.clone()));
         let ebay = cfg.ebay_credentials.clone().map(|(id, secret)| {
             crate::tools::ebay::EbayClient::new(
                 http.clone(),
@@ -217,10 +205,7 @@ impl Core {
         let web = crate::net_guard::OpenWeb::new(Duration::from_secs(30))?;
         let http_for_ignav = http.clone();
         let deps = AgentDeps {
-            llm,
-            model: cfg.llm_model.clone(),
-            flight_model: cfg.flight_model.clone(),
-            side,
+            gateway,
             kagi,
             renderer,
             bol,

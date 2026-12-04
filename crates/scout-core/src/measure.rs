@@ -72,12 +72,17 @@ pub async fn delivery_as_read(page: &str, country: &str, side: &crate::config::S
         .ok_or_else(|| anyhow::anyhow!("no country is known here as {country:?}; give a code or a name, such as NL or Netherlands"))?;
     // The timeout `Core` gives its clients.
     let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).build()?;
-    let model = crate::agent::SideModel { llm: crate::agent::llm_client(&side.api_key, &side.base_url)?, name: side.model.clone() };
+    let gateway = crate::llm::Gateway::new(
+        crate::llm::Routes::single(&side.base_url, &side.api_key, &side.model)?,
+        crate::llm::Limits::default(),
+        None,
+    );
     // A set of its own: this question is no run's, and its counts are
-    // read back below.
-    let counts = crate::metrics::Metrics::default();
+    // read back below. Leaked, because the gateway counts into a set that
+    // outlives any call; this runs once in a process that then exits.
+    let counts: &'static crate::metrics::Metrics = Box::leak(Box::default());
     let started = std::time::Instant::now();
-    let reader = delivery::Reader { reach: delivery::Reach::Unguarded(&http), side: &model, metrics: &counts };
+    let reader = delivery::Reader { reach: delivery::Reach::Unguarded(&http), gateway: &gateway, metrics: counts };
     let reading = reader.read(None, &host, &offer, country, &std::sync::atomic::AtomicBool::new(false)).await;
     let kept = match &reading.terms {
         delivery::Terms::Costs { bands, currency } => {
@@ -108,23 +113,23 @@ pub async fn delivery_as_read(page: &str, country: &str, side: &crate::config::S
 /// back; the set is one made for this question alone.
 fn side_call_counted(page: &str) -> serde_json::Value {
     let ours = |series: &str| {
-        let start = format!("{series}{{call=\"delivery\",");
+        let start = format!("{series}{{role=\"delivery\",");
         page.lines().filter(move |line| line.starts_with(&start))
     };
     let count = |line: &str| line.rsplit(' ').next().and_then(|n| n.parse::<u64>().ok());
-    let outcome = ours("scout_side_calls_total")
+    let outcome = ours("scout_model_calls_total")
         .find_map(|line| line.split("outcome=\"").nth(1)?.split('"').next().map(str::to_string));
     let Some(outcome) = outcome else { return serde_json::Value::Null };
     let tokens: serde_json::Map<String, serde_json::Value> = ["input", "cached", "output", "reasoning"]
         .iter()
         .map(|kind| {
-            let line = ours("scout_side_call_tokens_total").find(|line| line.contains(&format!("kind=\"{kind}\"")));
+            let line = ours("scout_model_call_tokens_total").find(|line| line.contains(&format!("kind=\"{kind}\"")));
             (kind.to_string(), line.and_then(count).into())
         })
         .collect();
     serde_json::json!({
         "outcome": outcome,
-        "ms": ours("scout_side_call_ms_total").next().and_then(count),
+        "ms": ours("scout_model_call_ms_total").next().and_then(count),
         "tokens": tokens,
     })
 }

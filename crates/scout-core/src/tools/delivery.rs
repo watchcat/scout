@@ -21,7 +21,7 @@
 
 use super::fetch::{self, PageLink};
 use super::{browser, refusal};
-use crate::agent::{side_call_with, AgentDeps, SideModel, SIDE_DELIVERY};
+use crate::agent::{side_call_with, AgentDeps, SIDE_DELIVERY};
 use crate::net_guard::OpenWeb;
 use crate::observer::Observer;
 use crate::store::{ShopDelivery, Store};
@@ -685,7 +685,7 @@ pub(crate) const NEW_SHOPS_PER_REQUEST: usize = 4;
 /// not come by then is remembered as a failed read, so that the next
 /// comparison does not wait for it again. One read has been timed:
 /// zooplus.nl's on 2026-11-20 took 9.3 s in all. The `late` count and
-/// `scout_side_call_ms_total{call="delivery"}` will say the rest.
+/// `scout_model_call_ms_total{role="delivery"}` will say the rest.
 pub(crate) const LOOKUP_BUDGET: Duration = Duration::from_secs(45);
 
 /// One plain request for a page. Borrowed from the link probe
@@ -869,12 +869,12 @@ pub(crate) struct Reading {
     pub model_failed: bool,
 }
 
-/// What a read of a shop needs: how its pages are reached, and the side
-/// model with where its call is counted.
+/// What a read of a shop needs: how its pages are reached, and the gateway
+/// with where its call is counted.
 pub(crate) struct Reader<'a> {
     pub reach: Reach<'a>,
-    pub side: &'a SideModel,
-    pub metrics: &'a crate::metrics::Metrics,
+    pub gateway: &'a std::sync::Arc<crate::llm::Gateway>,
+    pub metrics: &'static crate::metrics::Metrics,
 }
 
 impl Reader<'_> {
@@ -936,7 +936,7 @@ impl Reader<'_> {
         reading.cut = hit_the_cap(&text);
         reading.text = Some(text.clone());
         at_the_model.store(true, Ordering::Relaxed);
-        let asked = side_call_with(self.side, self.metrics, SIDE_DELIVERY, READ_BUDGET, DELIVERY_PREAMBLE, prompt(host, country, &text));
+        let asked = side_call_with(self.gateway, self.metrics, SIDE_DELIVERY, READ_BUDGET, DELIVERY_PREAMBLE, prompt(host, country, &text));
         let said = match asked.await {
             Ok(said) => said,
             Err(e) => {
@@ -973,7 +973,7 @@ impl Reader<'_> {
 pub struct DeliveryDesk {
     web: OpenWeb,
     store: Store,
-    side: SideModel,
+    gateway: std::sync::Arc<crate::llm::Gateway>,
     metrics: &'static crate::metrics::Metrics,
     observer: Arc<Observer>,
     shops: Arc<ShopPages>,
@@ -997,7 +997,7 @@ impl DeliveryDesk {
         Self {
             web: d.web.clone(),
             store: d.store.clone(),
-            side: d.side.clone(),
+            gateway: d.gateway.clone(),
             metrics: d.metrics,
             observer,
             shops,
@@ -1148,7 +1148,7 @@ impl DeliveryDesk {
     /// log, the trace and `/metrics`. The page's text goes to none of them.
     async fn read(&self, host: &str, offer: &Url, country: &'static Country, at_the_model: &AtomicBool) -> Kept {
         let started = std::time::Instant::now();
-        let reader = Reader { reach: Reach::Guarded(&self.web), side: &self.side, metrics: self.metrics };
+        let reader = Reader { reach: Reach::Guarded(&self.web), gateway: &self.gateway, metrics: self.metrics };
         let reading = reader.read(self.shops.links(host), host, offer, country, at_the_model).await;
         let kept = Kept { terms: reading.terms, source_url: reading.page };
         let (status, source) = (kept.terms.status(), kept.source_url.as_deref().unwrap_or_default());
@@ -2166,9 +2166,9 @@ mod desk_tests {
         }
         let w = World::new().await;
         w.model_says(READ_RIGHT).await;
-        let side = SideModel { llm: crate::agent::llm_client("sk", &w.model.uri()).unwrap(), name: "side-model".to_string() };
+        let gateway = crate::llm::Gateway::for_tests(&w.model.uri(), "side-model");
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let reader = Reader { reach: Reach::Unguarded(&http), side: &side, metrics: w.metrics };
+        let reader = Reader { reach: Reach::Unguarded(&http), gateway: &gateway, metrics: w.metrics };
         let at_shop = |path: &str| format!("http://localhost:{}{path}", shop.address().port());
         let offer = Url::parse(&at_shop(PRODUCT)).unwrap();
         let nl = country("NL").unwrap();
@@ -2437,8 +2437,8 @@ mod desk_tests {
         // else: the run's own tokens are the main model's.
         assert_eq!(w.observer.tokens(), crate::store::Tokens::default());
         let page = w.metrics.render();
-        assert!(page.contains("scout_side_calls_total{call=\"delivery\",model=\"side-model\",outcome=\"ok\"} 1\n"), "{page}");
-        assert!(page.contains("scout_side_call_tokens_total{call=\"delivery\",model=\"side-model\",kind=\"input\"} 700\n"), "{page}");
+        assert!(page.contains("scout_model_calls_total{role=\"delivery\",provider=\"127.0.0.1\",model=\"side-model\",outcome=\"ok\"} 1\n"), "{page}");
+        assert!(page.contains("scout_model_call_tokens_total{role=\"delivery\",provider=\"127.0.0.1\",model=\"side-model\",kind=\"input\"} 700\n"), "{page}");
 
         // The next request is told the same, though the table answers it:
         // the line must not say whether somebody looked at that shop

@@ -12,11 +12,13 @@ use rig::streaming::{RawStreamingChoice, StreamingCompletionResponse};
 use rig::OneOrMany;
 use std::sync::Arc;
 
-/// The process's routes to its models, and where their calls are written.
+/// The process's routes to its models, which of them are failing, and
+/// where their calls are written.
 pub struct Gateway {
     pub(super) routes: Routes,
     pub(super) limits: Limits,
     pub(super) store: Option<Store>,
+    pub(super) breaker: super::breaker::Breaker,
 }
 
 /// Who a call is for, and where it is counted.
@@ -26,7 +28,7 @@ pub struct Ctx {
     pub run_id: Option<i64>,
     pub account_id: Option<i64>,
     /// The run's trace, told when a call changes target.
-    pub observer: Option<Arc<crate::observer::Observer>>,
+    pub(crate) observer: Option<Arc<crate::observer::Observer>>,
 }
 
 impl Ctx {
@@ -36,19 +38,21 @@ impl Ctx {
     }
 
     /// A call made for a run.
-    pub fn of_run(metrics: &'static crate::metrics::Metrics, account_id: i64, observer: &Arc<crate::observer::Observer>) -> Self {
+    pub(crate) fn of_run(metrics: &'static crate::metrics::Metrics, account_id: i64, observer: &Arc<crate::observer::Observer>) -> Self {
         Self { metrics, run_id: Some(observer.run_id), account_id: Some(account_id), observer: Some(observer.clone()) }
     }
 }
 
 impl Gateway {
     pub fn new(routes: Routes, limits: Limits, store: Option<Store>) -> Arc<Self> {
-        Arc::new(Self { routes, limits, store })
+        let breaker = super::breaker::Breaker::new(limits.breaker_after, limits.breaker_open, limits.breaker_max, Box::new(std::time::Instant::now));
+        Arc::new(Self { routes, limits, store, breaker })
     }
 
-    /// The model `role` is built on, for the length of one agent.
+    /// The model `role` is built on, for the length of one agent: what it
+    /// sticks to, it sticks to until the agent is dropped.
     pub fn model(self: &Arc<Self>, role: Role, ctx: Ctx) -> GatewayModel {
-        GatewayModel { gateway: self.clone(), role, ctx }
+        GatewayModel { gateway: self.clone(), role, ctx, deadline: None, stuck: Arc::new(std::sync::Mutex::new(None)) }
     }
 
     /// One target for every role and nowhere to write: a test's gateway.
@@ -64,18 +68,14 @@ pub struct GatewayModel {
     gateway: Arc<Gateway>,
     role: Role,
     ctx: Ctx,
+    /// When the caller stops waiting. No try is started past it.
+    deadline: Option<std::time::Instant>,
+    /// The target that last answered. Shared by every clone rig makes of
+    /// this model, so a run's turns keep to one target and its cache.
+    stuck: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl GatewayModel {
-    fn first_hop(&self) -> Result<Hop, CompletionError> {
-        self.gateway
-            .routes
-            .of(self.role)
-            .first()
-            .cloned()
-            .ok_or_else(|| CompletionError::ProviderError(format!("no model target is configured for {}", self.role.as_str())))
-    }
-
     fn open(&self, hop: &Hop, position: usize) -> OpenCall {
         OpenCall::new(
             self.gateway.store.clone(),
@@ -106,6 +106,117 @@ impl GatewayModel {
             hop.target.price,
         )
     }
+
+    /// The same model, giving up at `deadline`.
+    pub fn until(mut self, deadline: std::time::Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    fn stuck_to(&self) -> Option<String> {
+        self.stuck.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The role's targets in the order to try them: the one this run is
+    /// stuck to first, then the rest as configured.
+    fn order(&self) -> Vec<Hop> {
+        let mut hops = self.gateway.routes.of(self.role).to_vec();
+        if let Some(name) = self.stuck_to() {
+            if let Some(at) = hops.iter().position(|hop| hop.target.name == name) {
+                let hop = hops.remove(at);
+                hops.insert(0, hop);
+            }
+        }
+        hops
+    }
+
+    /// The targets this call may go to, each with its place in the order:
+    /// those whose breaker lets a call through. When every one is shut the
+    /// whole order is tried anyway — a breaker passes a failing target over
+    /// for another, never for nothing, and with one target configured
+    /// there is no other.
+    fn to_try(&self) -> Vec<(usize, Hop)> {
+        let hops = self.order();
+        let open: Vec<(usize, Hop)> =
+            hops.iter().cloned().enumerate().filter(|(_, hop)| self.gateway.breaker.allows(&hop.target.name)).collect();
+        if open.is_empty() {
+            hops.into_iter().enumerate().collect()
+        } else {
+            open
+        }
+    }
+
+    /// At most `most`, and no more than the caller has left. `None` once
+    /// the caller has stopped waiting.
+    fn limit(&self, most: std::time::Duration) -> Option<std::time::Duration> {
+        match self.deadline {
+            None => Some(most),
+            Some(deadline) => {
+                let left = deadline.checked_duration_since(std::time::Instant::now()).filter(|left| !left.is_zero())?;
+                Some(most.min(left))
+            }
+        }
+    }
+
+    /// Waits before the retry numbered `attempt`, if there is time to.
+    async fn pause(&self, attempt: usize) -> bool {
+        let wait = crate::retry::wait_before(attempt, None);
+        if self.limit(wait) != Some(wait) {
+            return false;
+        }
+        tokio::time::sleep(wait).await;
+        self.ctx.metrics.provider_retry("model");
+        true
+    }
+
+    /// The request as `hop` should see it: a run that has been answered by
+    /// another target carries that target's reasoning, which is its own.
+    fn request_for(&self, hop: &Hop, request: &CompletionRequest) -> CompletionRequest {
+        match self.stuck_to() {
+            Some(name) if name != hop.target.name => without_reasoning(request.clone()),
+            _ => request.clone(),
+        }
+    }
+
+    /// `hop` failed with `fault`: the breaker, the gauge and the log.
+    fn mark(&self, hop: &Hop, fault: failure::Fault) {
+        let name = &hop.target.name;
+        if fault.kind == "auth" {
+            tracing::error!(target_name = %name, "a model target refused its key");
+        }
+        let opened = if fault.opens {
+            self.gateway.breaker.open(name)
+        } else if fault.counts {
+            self.gateway.breaker.failed(name)
+        } else {
+            false
+        };
+        if opened {
+            tracing::warn!(target_name = %name, "a model target is failing and will be skipped for a while");
+            self.ctx.metrics.model_breaker(&hop.target.provider, &hop.target.model, true);
+        }
+    }
+
+    /// `hop` answered: the breaker, where the run now sticks, and — when
+    /// another target failed first — the failover, counted and traced.
+    fn worked(&self, hop: &Hop, failed_first: Option<&str>) {
+        if self.gateway.breaker.succeeded(&hop.target.name) {
+            self.ctx.metrics.model_breaker(&hop.target.provider, &hop.target.model, false);
+        }
+        *self.stuck.lock().unwrap_or_else(|e| e.into_inner()) = Some(hop.target.name.clone());
+        if let Some(from) = failed_first {
+            self.ctx.metrics.model_failover(self.role.as_str(), from, &hop.target.name);
+            tracing::warn!(role = self.role.as_str(), from, to = %hop.target.name, "a model call failed over");
+            if let Some(observer) = &self.ctx.observer {
+                observer.event(&format!("model {from} failed; answered by {}", hop.target.name), false);
+            }
+        }
+    }
+
+    fn exhausted(&self, last: Option<CompletionError>) -> CompletionError {
+        tracing::error!(role = self.role.as_str(), "every model target for this role failed or is shut");
+        last.unwrap_or_else(|| CompletionError::ProviderError(format!("no model target is available for {}", self.role.as_str())))
+    }
 }
 
 /// Whether an answer said nothing once its thinking is taken out, and
@@ -120,6 +231,28 @@ fn said_nothing(choice: &OneOrMany<AssistantContent>) -> bool {
         }
     }
     crate::text::strip_thinking(&text).trim().is_empty()
+}
+
+/// A request with the reasoning blocks taken out of its history. An
+/// assistant turn that was nothing but reasoning goes with them.
+fn without_reasoning(mut request: CompletionRequest) -> CompletionRequest {
+    use rig::completion::message::Message;
+    let kept: Vec<Message> = request
+        .chat_history
+        .clone()
+        .into_iter()
+        .filter_map(|message| match message {
+            Message::Assistant { id, content } => {
+                let rest: Vec<AssistantContent> = content.into_iter().filter(|part| !matches!(part, AssistantContent::Reasoning(_))).collect();
+                OneOrMany::many(rest).ok().map(|content| Message::Assistant { id, content })
+            }
+            other => Some(other),
+        })
+        .collect();
+    if let Ok(history) = OneOrMany::many(kept) {
+        request.chat_history = history;
+    }
+    request
 }
 
 /// The first chunk of a target's stream, and the rest of it. Until this
@@ -177,36 +310,101 @@ impl CompletionModel for GatewayModel {
     }
 
     async fn completion(&self, request: CompletionRequest) -> Result<CompletionResponse<Final>, CompletionError> {
-        let hop = self.first_hop()?;
-        let mut open = self.open(&hop, 0);
-        open.tried();
-        match hop.target.backend.completion(request).await {
-            Ok(answer) => {
-                let outcome = if self.role.is_side() && said_nothing(&answer.choice) { "empty" } else { "ok" };
-                open.finish(outcome, None, answer.usage).await;
-                Ok(answer)
+        let mut last = None;
+        let mut failed_first: Option<String> = None;
+        let mut thought_only: Option<CompletionResponse<Final>> = None;
+        for (position, hop) in &self.to_try() {
+            let position = *position;
+            let Some(limit) = self.limit(self.gateway.limits.answer) else { break };
+            let request = self.request_for(hop, &request);
+            let mut open = self.open(hop, position);
+            let mut attempt = 0;
+            let fault = loop {
+                open.tried();
+                match tokio::time::timeout(limit, hop.target.backend.completion(request.clone())).await {
+                    Ok(Ok(answer)) => {
+                        if self.role.is_side() && said_nothing(&answer.choice) {
+                            open.finish("empty", None, answer.usage).await;
+                            if thought_only.is_some() {
+                                return Ok(answer);
+                            }
+                            thought_only = Some(answer);
+                            break None;
+                        }
+                        self.worked(hop, failed_first.as_deref());
+                        open.finish("ok", None, answer.usage).await;
+                        return Ok(answer);
+                    }
+                    Ok(Err(e)) => {
+                        let fault = failure::of(&e);
+                        if fault.retry && attempt < self.gateway.limits.retries && self.pause(attempt).await {
+                            attempt += 1;
+                            continue;
+                        }
+                        open.finish("failed", Some(fault.kind), Usage::new()).await;
+                        last = Some(e);
+                        break Some(fault);
+                    }
+                    Err(_) => {
+                        open.finish("timeout", Some(failure::SLOW.kind), Usage::new()).await;
+                        last = Some(CompletionError::ProviderError(format!("{} did not answer in time", hop.target.name)));
+                        break Some(failure::SLOW);
+                    }
+                }
+            };
+            if let Some(fault) = fault {
+                self.mark(hop, fault);
+                failed_first.get_or_insert_with(|| hop.target.name.clone());
             }
-            Err(e) => {
-                open.finish("failed", Some(failure::of(&e).kind), Usage::new()).await;
-                Err(e)
-            }
+        }
+        match thought_only {
+            Some(answer) => Ok(answer),
+            None => Err(self.exhausted(last)),
         }
     }
 
     async fn stream(&self, request: CompletionRequest) -> Result<StreamingCompletionResponse<Final>, CompletionError> {
-        let hop = self.first_hop()?;
-        let mut open = self.open(&hop, 0);
-        open.tried();
-        match first_chunk(&hop, request).await {
-            Ok((first, rest)) => {
-                open.first_byte();
-                Ok(StreamingCompletionResponse::stream(recorded(first, rest, open, || {})))
-            }
-            Err(e) => {
-                open.finish("failed", Some(failure::of(&e).kind), Usage::new()).await;
-                Err(e)
-            }
+        let mut last = None;
+        let mut failed_first: Option<String> = None;
+        for (position, hop) in &self.to_try() {
+            let position = *position;
+            let Some(limit) = self.limit(self.gateway.limits.first_byte) else { break };
+            let request = self.request_for(hop, &request);
+            let mut open = self.open(hop, position);
+            let mut attempt = 0;
+            let fault = loop {
+                open.tried();
+                match tokio::time::timeout(limit, first_chunk(hop, request.clone())).await {
+                    Ok(Ok((first, rest))) => {
+                        open.first_byte();
+                        self.worked(hop, failed_first.as_deref());
+                        // A stream that breaks later is one failure against
+                        // the target, though the call can no longer move.
+                        let (this, broke) = (self.clone(), hop.clone());
+                        let on_error = move || this.mark(&broke, failure::MID_STREAM);
+                        return Ok(StreamingCompletionResponse::stream(recorded(first, rest, open, on_error)));
+                    }
+                    Ok(Err(e)) => {
+                        let fault = failure::of(&e);
+                        if fault.retry && attempt < self.gateway.limits.retries && self.pause(attempt).await {
+                            attempt += 1;
+                            continue;
+                        }
+                        open.finish("failed", Some(fault.kind), Usage::new()).await;
+                        last = Some(e);
+                        break fault;
+                    }
+                    Err(_) => {
+                        open.finish("timeout", Some(failure::SLOW.kind), Usage::new()).await;
+                        last = Some(CompletionError::ProviderError(format!("{} did not start answering in time", hop.target.name)));
+                        break failure::SLOW;
+                    }
+                }
+            };
+            self.mark(hop, fault);
+            failed_first.get_or_insert_with(|| hop.target.name.clone());
         }
+        Err(self.exhausted(last))
     }
 }
 
@@ -404,5 +602,203 @@ mod tests {
         gateway.model(Role::Title, Ctx::bare(metrics())).completion(request()).await.unwrap();
 
         assert_eq!(store.model_calls().unwrap()[0].outcome, "empty");
+    }
+
+    #[tokio::test]
+    async fn a_500_is_tried_again_and_then_the_next_target_answers() {
+        let (store, _dir) = store();
+        let a = Scripted::new(&[Say::Fail(500), Say::Fail(500), Say::Fail(500)]);
+        let b = Scripted::new(&[Say::Text("from b")]);
+        let gateway = gateway_over(&[target("a", a.clone()), target("b", b.clone())], Some(store.clone()));
+        let m = metrics();
+
+        let (text, error) = drained(&gateway.model(Role::Main, Ctx::bare(m))).await;
+
+        assert_eq!((text.as_str(), error), ("from b", None));
+        assert_eq!((a.times_asked(), b.times_asked()), (3, 1), "the first try and two more, then b once");
+        let rows = store.model_calls().unwrap();
+        assert_eq!(rows.len(), 2, "a row per target tried");
+        assert_eq!((rows[0].model.as_str(), rows[0].hop, rows[0].tries, rows[0].outcome.as_str(), rows[0].error_kind.as_deref()), ("a-model", 0, 3, "failed", Some("5xx")));
+        assert_eq!((rows[1].model.as_str(), rows[1].hop, rows[1].tries, rows[1].outcome.as_str()), ("b-model", 1, 1, "ok"));
+        assert!(m.render().contains("scout_model_failovers_total{role=\"main\",from=\"a\",to=\"b\"} 1\n"), "{}", m.render());
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_works_stays_on_the_same_target() {
+        let (store, _dir) = store();
+        let a = Scripted::new(&[Say::Fail(429), Say::Text("from a")]);
+        let b = Scripted::new(&[]);
+        let gateway = gateway_over(&[target("a", a.clone()), target("b", b.clone())], Some(store.clone()));
+
+        let answer = gateway.model(Role::Main, Ctx::bare(metrics())).completion(request()).await.unwrap();
+
+        assert_eq!(answer.usage, used());
+        assert_eq!((a.times_asked(), b.times_asked()), (2, 0));
+        let rows = store.model_calls().unwrap();
+        assert_eq!((rows.len(), rows[0].tries, rows[0].outcome.as_str()), (1, 2, "ok"), "one row, two tries on it");
+    }
+
+    #[tokio::test]
+    async fn a_target_that_never_speaks_is_left_for_the_next_inside_the_limit() {
+        let (store, _dir) = store();
+        let a = Scripted::new(&[Say::Hang]);
+        let b = Scripted::new(&[Say::Text("from b")]);
+        let gateway = gateway_over(&[target("a", a.clone()), target("b", b)], Some(store.clone()));
+        let started = std::time::Instant::now();
+
+        let (text, _) = drained(&gateway.model(Role::Main, Ctx::bare(metrics()))).await;
+
+        assert_eq!(text, "from b");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "the wait is the limit, not the target's");
+        let rows = store.model_calls().unwrap();
+        assert_eq!((rows[0].outcome.as_str(), rows[0].error_kind.as_deref(), a.times_asked()), ("timeout", Some("first_byte"), 1), "a silent target is not asked twice");
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_dies_after_it_spoke_is_not_started_again_elsewhere() {
+        let (store, _dir) = store();
+        let a = Scripted::new(&[Say::DieAfter("Two flights, ")]);
+        let b = Scripted::new(&[Say::Text("from b")]);
+        let gateway = gateway_over(&[target("a", a), target("b", b.clone())], Some(store.clone()));
+
+        let (text, error) = drained(&gateway.model(Role::Main, Ctx::bare(metrics()))).await;
+
+        assert_eq!(text, "Two flights, ", "what was said stays said");
+        assert!(error.is_some(), "and the reader is told it broke");
+        assert_eq!(b.times_asked(), 0, "nobody restarts an answer mid-sentence");
+        let rows = store.model_calls().unwrap();
+        assert_eq!((rows.len(), rows[0].outcome.as_str(), rows[0].error_kind.as_deref()), (1, "failed", Some("stream")));
+    }
+
+    #[tokio::test]
+    async fn a_run_sticks_to_the_target_that_answered_it() {
+        let a = Scripted::new(&[Say::Fail(400)]);
+        let b = Scripted::new(&[]);
+        let gateway = gateway_over(&[target("a", a.clone()), target("b", b.clone())], None);
+        let model = gateway.model(Role::Main, Ctx::bare(metrics()));
+
+        model.completion(request()).await.unwrap();
+        model.clone().completion(request()).await.unwrap();
+
+        assert_eq!((a.times_asked(), b.times_asked()), (1, 2), "the second turn went straight to b, through a clone as rig makes one");
+        // Another run starts from the top.
+        gateway.model(Role::Main, Ctx::bare(metrics())).completion(request()).await.unwrap();
+        assert_eq!(a.times_asked(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_bad_request_moves_on_and_is_not_held_against_the_target() {
+        let a = Scripted::new(&[Say::Fail(400), Say::Fail(400), Say::Fail(400), Say::Fail(400)]);
+        let gateway = gateway_over(&[target("a", a.clone()), target("b", Scripted::new(&[]))], None);
+
+        for _ in 0..4 {
+            gateway.model(Role::Main, Ctx::bare(metrics())).completion(request()).await.unwrap();
+        }
+
+        assert_eq!(a.times_asked(), 4, "four bad requests and it is still asked first");
+    }
+
+    #[tokio::test]
+    async fn three_failures_shut_a_target_and_a_refused_key_shuts_it_at_once() {
+        let a = Scripted::new(&[Say::Fail(503); 9]);
+        let gateway = gateway_over(&[target("a", a.clone()), target("b", Scripted::new(&[]))], None);
+        let m = metrics();
+        // Each call spends three tries on a and counts one failure.
+        for _ in 0..3 {
+            gateway.model(Role::Main, Ctx::bare(m)).completion(request()).await.unwrap();
+        }
+        assert_eq!(a.times_asked(), 9);
+        gateway.model(Role::Main, Ctx::bare(m)).completion(request()).await.unwrap();
+        assert_eq!(a.times_asked(), 9, "shut: the fourth call does not go near it");
+        assert!(m.render().contains("scout_model_breaker_open{provider=\"a.example\",model=\"a-model\"} 1\n"));
+
+        let c = Scripted::new(&[Say::Fail(401)]);
+        let gateway = gateway_over(&[target("c", c.clone()), target("d", Scripted::new(&[]))], None);
+        gateway.model(Role::Main, Ctx::bare(m)).completion(request()).await.unwrap();
+        gateway.model(Role::Main, Ctx::bare(m)).completion(request()).await.unwrap();
+        assert_eq!(c.times_asked(), 1, "one refusal was enough");
+    }
+
+    #[tokio::test]
+    async fn when_every_target_fails_the_last_error_comes_back() {
+        let gateway = gateway_over(&[target("a", Scripted::new(&[Say::Fail(400)])), target("b", Scripted::new(&[Say::Fail(401)]))], None);
+
+        let error = gateway.model(Role::Main, Ctx::bare(metrics())).completion(request()).await.unwrap_err();
+
+        assert!(error.to_string().contains("401"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_side_call_that_only_thought_gets_one_more_target_and_no_more() {
+        let (store, _dir) = store();
+        let a = Scripted::new(&[Say::Text("<think>hm</think>")]);
+        let b = Scripted::new(&[Say::Text("<think>hm again</think>")]);
+        let c = Scripted::new(&[]);
+        let gateway = gateway_over(&[target("a", a), target("b", b), target("c", c.clone())], Some(store.clone()));
+
+        let answer = gateway.model(Role::Title, Ctx::bare(metrics())).completion(request()).await.unwrap();
+
+        assert!(said_nothing(&answer.choice), "the second empty answer is what the caller gets");
+        assert_eq!(c.times_asked(), 0);
+        let outcomes: Vec<_> = store.model_calls().unwrap().into_iter().map(|r| r.outcome).collect();
+        assert_eq!(outcomes, vec!["empty", "empty"]);
+    }
+
+    #[tokio::test]
+    async fn a_call_past_its_deadline_starts_no_try() {
+        let a = Scripted::new(&[]);
+        let gateway = gateway_over(&[target("a", a.clone())], None);
+        let model = gateway.model(Role::Title, Ctx::bare(metrics())).until(std::time::Instant::now());
+
+        assert!(model.completion(request()).await.is_err());
+        assert_eq!(a.times_asked(), 0);
+    }
+
+    #[tokio::test]
+    async fn reasoning_does_not_cross_to_another_target() {
+        use rig::completion::message::{Message, Reasoning};
+        let a = Scripted::new(&[Say::Text("first"), Say::Fail(400)]);
+        let b = Scripted::new(&[]);
+        let gateway = gateway_over(&[target("a", a.clone()), target("b", b.clone())], None);
+        let model = gateway.model(Role::Main, Ctx::bare(metrics()));
+        model.completion(request()).await.unwrap(); // sticks to a
+
+        let mut second = request();
+        second.chat_history = OneOrMany::many(vec![
+            Message::user("hi"),
+            Message::Assistant {
+                id: None,
+                content: OneOrMany::many(vec![AssistantContent::Reasoning(Reasoning::new("a's own thinking")), AssistantContent::text("first")]).unwrap(),
+            },
+            Message::user("and then?"),
+        ])
+        .unwrap();
+        model.completion(second).await.unwrap(); // a refuses; b answers
+
+        let has_reasoning = |request: &CompletionRequest| {
+            request.chat_history.iter().any(|m| matches!(m, Message::Assistant { content, .. } if content.iter().any(|c| matches!(c, AssistantContent::Reasoning(_)))))
+        };
+        assert!(has_reasoning(&a.asked.lock().unwrap()[1]), "a is handed its own reasoning back");
+        let to_b = &b.asked.lock().unwrap()[0];
+        assert!(!has_reasoning(to_b), "b is not handed a's");
+        assert_eq!(to_b.chat_history.iter().count(), 3, "and nothing else is dropped");
+    }
+
+    #[tokio::test]
+    async fn a_target_with_no_other_to_turn_to_is_asked_though_its_breaker_is_shut() {
+        // One target, as on a deployment with no config file. Shut out, it
+        // would turn three failures of one kind of call into every call
+        // failing for as long as the breaker waits.
+        let a = Scripted::new(&[Say::Fail(503); 9]);
+        let gateway = gateway_over(&[target("a", a.clone())], None);
+        for _ in 0..3 {
+            assert!(gateway.model(Role::Page, Ctx::bare(metrics())).completion(request()).await.is_err());
+        }
+        assert_eq!(a.times_asked(), 9, "three calls, three tries each: its breaker is shut now");
+
+        let answer = gateway.model(Role::Extract, Ctx::bare(metrics())).completion(request()).await;
+
+        assert!(answer.is_ok(), "the next call is still put to it, and answered");
+        assert_eq!(a.times_asked(), 10);
     }
 }

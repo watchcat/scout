@@ -137,7 +137,10 @@ impl Core {
         let gateway = match &cfg.llm {
             Some(layout) => {
                 tracing::info!(targets = layout.targets.len(), tiers = layout.tiers.len(), "model routes come from LLM_CONFIG");
-                crate::llm::Gateway::new(crate::llm::Routes::from_layout(layout)?, layout.limits, Some(store.clone()))
+                if let Some(chooser) = &layout.chooser {
+                    tracing::info!(live = chooser.live, model = %chooser.model, "a chooser is asked which tier a run goes to; when not live, its answers are only recorded");
+                }
+                crate::llm::Gateway::from_layout(layout, Some(store.clone()))?
             }
             None => crate::llm::Gateway::new(crate::llm::Routes::legacy(&cfg)?, crate::llm::Limits::legacy(), Some(store.clone())),
         };
@@ -759,12 +762,12 @@ impl Core {
     }
 
     /// How long a model call's row is kept: the longest window `/stat`
-    /// is asked for.
+    /// is asked for. A chooser's rows are kept as long.
     const MODEL_CALLS_KEEP_DAYS: i64 = 90;
 
     async fn prune_model_calls(&self) -> anyhow::Result<usize> {
         let store = self.store();
-        blocking(move || store.prune_model_calls(Self::MODEL_CALLS_KEEP_DAYS)).await
+        blocking(move || Ok(store.prune_model_calls(Self::MODEL_CALLS_KEEP_DAYS)? + store.prune_model_choices(Self::MODEL_CALLS_KEEP_DAYS)?)).await
     }
 
     /// How long a sent outbox row is kept. Months rather than days, because

@@ -188,7 +188,7 @@ impl Routes {
                 }
                 for target in able {
                     if !hops.iter().any(|hop| Arc::ptr_eq(&hop.target, target)) {
-                        hops.push(Hop { target: target.clone(), tier: (*tier).clone(), picked: *picked });
+                        hops.push(Hop { target: target.clone(), tier: (*tier).clone(), picked });
                     }
                 }
             }

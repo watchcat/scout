@@ -56,6 +56,13 @@ impl Role {
             _ => &[],
         }
     }
+
+    /// Whether a chooser may be asked which tier this role goes to: the
+    /// two that run tools on a person's question. A side call's tier is
+    /// fixed.
+    pub fn chosen(self) -> bool {
+        matches!(self, Role::Main | Role::Flight)
+    }
 }
 
 /// One stop on a role's way: a target, the tier it came from, and how
@@ -67,14 +74,39 @@ pub struct Hop {
     pub picked: &'static str,
 }
 
-/// Every role's targets, in the order they are tried.
+/// Every role's targets, in the order they are tried — and, for a role a
+/// chooser may be asked about, the order under each tier it may pick.
 pub struct Routes {
     by_role: HashMap<Role, Vec<Hop>>,
+    chosen: HashMap<(Role, String), Vec<Hop>>,
 }
 
 impl Routes {
     pub fn new(by_role: HashMap<Role, Vec<Hop>>) -> Self {
-        Self { by_role }
+        Self { by_role, chosen: HashMap::new() }
+    }
+
+    /// The same, with the hops of each tier a role may be chosen for.
+    pub fn choosing(by_role: HashMap<Role, Vec<Hop>>, chosen: HashMap<(Role, String), Vec<Hop>>) -> Self {
+        Self { by_role, chosen }
+    }
+
+    /// The tiers a chooser may send `role` to, by name. Empty for a role
+    /// that is never chosen for.
+    pub fn choices(&self, role: Role) -> Vec<String> {
+        let mut tiers: Vec<String> = self.chosen.keys().filter(|(r, _)| *r == role).map(|(_, tier)| tier.clone()).collect();
+        tiers.sort();
+        tiers
+    }
+
+    /// `role`'s targets when `tier` was chosen for it.
+    pub fn of_tier(&self, role: Role, tier: &str) -> Option<&[Hop]> {
+        self.chosen.get(&(role, tier.to_string())).map(Vec::as_slice)
+    }
+
+    /// The tier `role` uses when nobody chooses.
+    pub fn default_tier(&self, role: Role) -> &str {
+        self.of(role).first().map(|hop| hop.tier.as_str()).unwrap_or("")
     }
 
     pub fn of(&self, role: Role) -> &[Hop] {
@@ -143,12 +175,12 @@ impl Routes {
         }
         let main = layout.roles.get("main").context("the file has no [role.main], which every unnamed role uses")?;
 
-        let mut by_role = HashMap::new();
-        for role in Role::ALL {
-            let spec = layout.roles.get(role.as_str()).unwrap_or(main);
+        // One role's way through some tiers, in order: every target of
+        // each that can serve the role, none of them twice.
+        let through = |role: Role, tiers: &[(&String, &'static str)]| -> anyhow::Result<Vec<Hop>> {
             let mut hops: Vec<Hop> = Vec::new();
-            for (tier, picked) in std::iter::once((&spec.default, "default")).chain(spec.fallback.iter().map(|t| (t, "fallback"))) {
-                let names = layout.tiers.get(tier).with_context(|| format!("role {} uses tier {tier}, which is no tier", role.as_str()))?;
+            for (tier, picked) in tiers {
+                let names = layout.tiers.get(*tier).with_context(|| format!("role {} uses tier {tier}, which is no tier", role.as_str()))?;
                 let able: Vec<&Arc<Target>> =
                     names.iter().map(|name| &targets[name.as_str()]).filter(|t| role.needs().iter().all(|need| t.can(*need))).collect();
                 if able.is_empty() {
@@ -156,13 +188,46 @@ impl Routes {
                 }
                 for target in able {
                     if !hops.iter().any(|hop| Arc::ptr_eq(&hop.target, target)) {
-                        hops.push(Hop { target: target.clone(), tier: tier.clone(), picked });
+                        hops.push(Hop { target: target.clone(), tier: (*tier).clone(), picked: *picked });
                     }
                 }
             }
-            by_role.insert(role, hops);
+            Ok(hops)
+        };
+
+        let mut by_role = HashMap::new();
+        let mut chosen = HashMap::new();
+        for role in Role::ALL {
+            let named = layout.roles.get(role.as_str());
+            let spec = named.unwrap_or(main);
+            let mut usual: Vec<(&String, &'static str)> = vec![(&spec.default, "default")];
+            usual.extend(spec.fallback.iter().map(|tier| (tier, "fallback")));
+            by_role.insert(role, through(role, &usual)?);
+
+            if !role.chosen() {
+                // An unnamed side call inherits main's table, its
+                // `choose_from` included, and is simply never asked about.
+                if named.is_some_and(|spec| !spec.choose_from.is_empty()) {
+                    bail!("[role.{}] has choose_from, and only main and flight are chosen for", role.as_str());
+                }
+                continue;
+            }
+            if spec.choose_from.is_empty() {
+                continue;
+            }
+            if spec.choose_from.len() < 2 {
+                bail!("role {} may be chosen one tier; a choice takes two or more", role.as_str());
+            }
+            for tier in &spec.choose_from {
+                if layout.chooser.as_ref().is_some_and(|chooser| !chooser.describe.contains_key(tier)) {
+                    bail!("[chooser.describe] says nothing of tier {tier}, which {} may be sent to", role.as_str());
+                }
+                let mut way: Vec<(&String, &'static str)> = vec![(tier, "jev")];
+                way.extend(usual.iter().copied());
+                chosen.insert((role, tier.clone()), through(role, &way)?);
+            }
         }
-        Ok(Self::new(by_role))
+        Ok(Self::choosing(by_role, chosen))
     }
 }
 

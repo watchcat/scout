@@ -370,4 +370,41 @@ choose_from = ["cheap", "standard"]
         assert!(broken("confidence = 0.7", "confidence = 0.7\nbase_url = \"typesafe\"").contains("base_url"));
         assert!(broken("mode = \"shadow\"", "mode = \"on\"").is_empty(), "on is a mode");
     }
+
+    #[test]
+    fn a_chosen_tier_is_tried_first_then_the_default_then_the_fallback() {
+        let text = chosen("").replace("choose_from = [\"cheap\", \"standard\"]", "choose_from = [\"cheap\", \"standard\"]\nfallback = \"standard\"");
+        let routes = Routes::from_layout(&Layout::parse(&text, &keys_with_jev).unwrap()).unwrap();
+        let names = |hops: &[crate::llm::route::Hop]| hops.iter().map(|h| (h.target.name.clone(), h.tier.clone(), h.picked)).collect::<Vec<_>>();
+
+        assert_eq!(routes.choices(Role::Main), vec!["cheap".to_string(), "standard".to_string()]);
+        assert_eq!(routes.choices(Role::Flight), routes.choices(Role::Main), "the flight desk uses main's when the file does not name it");
+        assert!(routes.choices(Role::Title).is_empty() && routes.choices(Role::WrapUp).is_empty(), "nothing else is chosen for");
+        assert_eq!(routes.default_tier(Role::Main), "standard");
+
+        assert_eq!(
+            names(routes.of_tier(Role::Main, "cheap").unwrap()),
+            vec![("muse".into(), "cheap".into(), "jev"), ("m3".into(), "cheap".into(), "jev")],
+            "the default tier adds nothing the chosen one already holds",
+        );
+        assert_eq!(names(routes.of_tier(Role::Main, "standard").unwrap())[0], ("m3".into(), "standard".into(), "jev"));
+        assert!(routes.of_tier(Role::Main, "strong").is_none());
+        assert!(routes.of_tier(Role::Title, "cheap").is_none());
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_choice_is_said_at_start_up() {
+        let broken = |from: &str, to: &str| {
+            let layout = Layout::parse(&chosen("").replace(from, to), &keys_with_jev).unwrap();
+            Routes::from_layout(&layout).err().map(|e| format!("{e:#}")).unwrap_or_default()
+        };
+
+        assert!(broken("choose_from = [\"cheap\", \"standard\"]", "choose_from = [\"cheap\", \"strong\"]").contains("strong"));
+        assert!(broken("choose_from = [\"cheap\", \"standard\"]", "choose_from = [\"cheap\"]").contains("two"));
+        assert!(broken("cheap = \"A short or simple request.\"\n", "").contains("cheap"), "a tier the chooser may pick must be described");
+        assert!(
+            broken("[role.title]\ndefault = \"cheap\"", "[role.title]\ndefault = \"cheap\"\nchoose_from = [\"cheap\", \"standard\"]").contains("title"),
+            "only main and flight are chosen for",
+        );
+    }
 }

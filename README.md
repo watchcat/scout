@@ -527,6 +527,17 @@ it should not be in the bot's Secret. That process fetches arbitrary web
 pages and feeds them to a language model, so its environment is worth
 keeping small.
 
+The model routes are a file and not a secret. When there is a
+`deploy/llm.toml` (copy `deploy/llm.example.toml`; git ignores yours), the
+deploy ships it as the `scout-llm` ConfigMap, mounted in the pod at
+`/etc/scout`, and restarts the pod when the file changed. Scout reads it
+only when `.env` says `LLM_CONFIG=/etc/scout/llm.toml`. No key goes in the
+file: each target, and the chooser, names the `.env` variable its key is in,
+and that key reaches the pod with the rest of the bot's Secret. Deploy a
+file together with a build that knows everything in it: a build that meets a
+table it does not know, a `[chooser]` before the chooser existed, refuses to
+start.
+
 Rendering those pages in headless Chromium happens in neither of those
 places. The deploy runs a second pod from the same image, `scout-browser`
 (`deploy/k8s/browser.yaml`), and Scout asks it for every render. It gets no
@@ -609,9 +620,59 @@ question never carries a word about flights; a flight question carries only
 the rules its findings need. The same wrapper (`specialist.rs`) is how a
 trip builder, a hotel agent and an experience agent will be added.
 
+Every model call, from either agent, the wrap-up or one of the six
+tool-less side calls, goes through one gateway inside `scout-core`
+(`src/llm/`):
+
+```
+ who asks                      the gateway (scout-core, src/llm/)             providers
+
+                    ┌──────────────────────────────────────────────────┐
+ main agent ───────►│ chooser     main and the flight desk only:       │
+ flight desk ──────►│  (optional) which tier should this run go to?    ├──► Jev (TypeSafe)
+                    │             one try, one second                  │
+ wrap-up ──────────►│     │                                            │
+ six side calls ───►│     ▼                                            │
+  title, extract,   │ routes      role ─► tier ─► its targets in order │
+  photo, page, …    │     │                                            │
+                    │     ▼       for each target, until one answers:  │
+                    │ breaker     skipped 30 s to 5 min while failing  │
+                    │ retry       twice more on a 429, a 5xx, a refusal├──► target 1  model A, provider X
+                    │ failover    on to the next, until the first      ├──► target 2  model B, provider Y
+                    │     │       chunk has been handed on             ├──► target 3  model C, provider Y
+                    │     ▼                                            │
+                    │ recorder    one row per target tried             │
+                    └─────┬────────────────────────────────────────────┘
+                          ├─► DuckDB    model_calls, model_choices (90 days)
+                          └─► /metrics  scout_model_*
+```
+
+A target is one model at one provider. A call moves to the role's next
+target until its first chunk has been handed on, and a run then stays on the
+target that answered. Each target tried leaves a row in `model_calls` (role,
+provider, model, how it ended, tries, time to first chunk, tokens, cost at
+list price; kept 90 days) and a count under `scout_model_*` on the metrics
+page.
+
+With only the `LLM_*` variables set, each role has a single target and the
+gateway retries it. `LLM_CONFIG` names a file that says more: targets with
+their prices, tiers that order them, and which tier each role starts on and
+falls back to (`deploy/llm.example.toml`). The file is checked whole when
+Scout starts, and Scout does not start on one it cannot serve every role
+from.
+
+The same file can turn on a chooser. [Jev](https://docs.typesafe.ai),
+TypeSafe's decision model, is asked which tier a run should go to: once per
+run for the main agent, once per brief for the flight desk, never for a side
+call or the wrap-up. It gets one try and one second. In `shadow` it is asked
+in the background and its answer is only written down, in `model_choices`
+and `scout_model_choices_total`; in `on` the run goes to the tier it picked
+when it was sure enough and in time, and to the role's own tier otherwise.
+Measured against the real API: 0.2 s an answer, about $0.000017 each.
+
 The agent chooses tools; the tools enforce the rules. Page budgets, search
 budgets, dead-link probes, price extraction and the price maths all live in
-Rust, where they can be tested — `cargo test` runs **1004 tests** with HTTP
+Rust, where they can be tested — `cargo test` runs **1,902 tests** with HTTP
 mocked via wiremock and DuckDB on temp files. No network, no API keys, no
 flakiness. The schema migration that moved every table onto account ids was
 rehearsed against a copy of the live database before it ran on the real one,
@@ -762,6 +823,16 @@ of JavaScript in the browser client.
   about two-thirds of it the two flight providers, and the flight desk spent
   its whole search allowance on every flexible search
   (`docs/how-flight-search-works.md`, section 7.9).
+- **A chooser sends what you asked to a third party.** With a `[chooser]`
+  in the routes file, in `shadow` as much as in `on`, each run's prompt goes
+  to TypeSafe: the message with the notes Scout's channel put around it, or
+  the flight desk's brief, which can repeat what the profile says, and up to
+  four earlier turns, cut short. Never the system prompt or a tool's result.
+  Without the table nothing is sent. It has been run in `shadow` only; no
+  run has yet gone where Jev said.
+- **Failover is between targets you configured.** One provider and one
+  model, the default, gets retries and nothing else. A run that has begun
+  answering on one target does not move to another mid-answer.
 
 ---
 

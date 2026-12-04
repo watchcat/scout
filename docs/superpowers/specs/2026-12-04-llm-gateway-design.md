@@ -421,3 +421,23 @@ table of departures is in
   `base_url` that is no address are refused at start-up.
 - **The deploy restarts the pod when the routes changed** and the image
   did not, since the file is read once at start.
+
+## What building step 5 changed
+
+Where this section and the ones above disagree, this one is what the
+code does. The plan is
+`docs/superpowers/plans/2026-12-04-llm-gateway-step-5-chooser.md`.
+
+- **Jev's API was read and tried**: `POST /v1/systemone`, a `choice`
+  question whose criteria are the tiers and a sentence on each. 0.2 s an
+  answer, $0.042 a million input tokens.
+- **The model asks, not the run.** A `GatewayModel` puts the question on
+  its first call, from that call's request, and keeps the answer. The
+  flight desk's agent is built before its brief exists; its first request
+  holds the brief.
+- **A chosen tier falls to the role's default tier, then its fallback.**
+- **Tiers are described in the file**, under `[chooser.describe]`.
+- **Shadow is never waited for.**
+- **What is sent**: the last user message, to 4,000 characters, and the
+  four turns before it, to 400 each. Not the preamble, not tool results.
+- **Left for later**: the `/stat` line for Jev.

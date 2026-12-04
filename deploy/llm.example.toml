@@ -47,3 +47,35 @@ default = "standard"
 [role.title]
 default = "cheap"
 fallback = "standard"
+
+# Optional: a chooser. Jev, TypeSafe's decision model, is asked once per
+# run which tier main should go to, and once per call of the flight desk.
+# What it is sent leaves this server: the user's message and up to four
+# earlier turns, each cut short. Never the profile, never a tool's result.
+#
+#   mode = "shadow"  asks and writes the answer down; the run goes where
+#                    it always did. Start here, and read
+#                    scout_model_choices_total after a week.
+#   mode = "on"      the run goes to the tier picked, when Jev is at
+#                    least `confidence` sure and answered within
+#                    `timeout_ms`. Otherwise to the role's default tier.
+#   mode = "off"     the same as leaving this out.
+#
+# Every tier in a `choose_from` needs a sentence under [chooser.describe]:
+# it is all Jev knows of the tier.
+#
+#[chooser]
+#mode = "shadow"
+#key_env = "JEV_API_KEY"
+#confidence = 0.6       # the default
+#timeout_ms = 1000      # the default
+#
+#[chooser.describe]
+#cheap = "A short or simple request: one lookup, a greeting, a follow-up that needs little reasoning."
+#standard = "A request that needs several tool calls, a comparison or a plan."
+#
+# And in the role (flight uses main's unless it has a table of its own):
+#
+#[role.main]
+#default = "standard"
+#choose_from = ["cheap", "standard"]

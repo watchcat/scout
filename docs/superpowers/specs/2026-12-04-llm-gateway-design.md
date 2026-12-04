@@ -382,3 +382,42 @@ Each step deploys on its own and leaves Scout working.
 
 One design, more than one implementation plan: steps 0 to 2 are the first
 plan, and the others are written once those are live.
+
+## What building steps 1 and 2 changed
+
+Found while building and in review, 2026-12-04. Where this section and
+the ones above disagree, this one is what the code does. The plan's own
+table of departures is in
+`docs/superpowers/plans/2026-12-04-llm-gateway-steps-0-2.md`.
+
+- **A breaker passes a target over for another, never for nothing.** When
+  every target of a role is shut, the order is tried anyway. With one
+  target, shutting it would have turned three failures of one kind of
+  call — a page that would not be read — into every call failing for as
+  long as the breaker waited; a test of the inbox worker caught it.
+- **A probe is not a flag.** A call about to try a target whose wait is
+  over shuts it for one more wait while it finds out. A probe that never
+  reports — the caller gave up, the answer neither counted nor cleared —
+  costs that one wait. Being listed for a call that another target then
+  answered is not a probe at all.
+- **A stream clears a target's failures at its end, not at its first
+  chunk.** Otherwise a target whose streams begin and then break would
+  clear its own count every time.
+- **Once a run has changed target, reasoning stays out of its history**
+  on every later turn, not only on the turn of the move.
+- **With no file, the first-chunk limit is 120 s**, past the run's 90 s
+  stall guard, so a slow first answer on the one target ends as it did
+  before the gateway — the guard, then the write-up — and not as an
+  error. A file's `first_byte_secs` is its own, 20 s unless it says.
+- **A try tells the stall guard the run is alive**, so a call working
+  through two targets is not cut at 90 s for being quiet.
+- **Error kinds.** A refused or reset connection before a stream's first
+  chunk is `connect` and is tried again; rig reports it without a
+  status. A 402 or a 404 is `refused` and shuts the target at once, as a
+  401 does. A 403 counts and does not shut at once: it may be one
+  prompt. A whole answer that did not come in time is `answer`, not
+  `first_byte`.
+- **The file is checked for more.** A limit of zero seconds and a
+  `base_url` that is no address are refused at start-up.
+- **The deploy restarts the pod when the routes changed** and the image
+  did not, since the file is read once at start.

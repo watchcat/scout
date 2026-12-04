@@ -169,11 +169,21 @@ step "kubectl create secret scout (bot keys only)" \
 # one, as the ConfigMap the pod mounts at /etc/scout. LLM_CONFIG in .env
 # is what makes Scout read it; without the file the ConfigMap is removed,
 # so a deleted file is not still mounted.
+# Scout reads the file once, when it starts, and a Deployment replaces its
+# pod only when its template changes — which a ConfigMap is not part of. So
+# whether the routes changed is kept, for the restart further down.
+ROUTES_CHANGED=0
 if [ -f deploy/llm.toml ]; then
-    step "kubectl create configmap scout-llm" \
-        && "${SSH[@]}" 'kubectl -n scout create configmap scout-llm \
-             --from-file=llm.toml=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -' < deploy/llm.toml
+    if step "kubectl create configmap scout-llm"; then
+        applied=$("${SSH[@]}" 'kubectl -n scout create configmap scout-llm \
+             --from-file=llm.toml=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -' < deploy/llm.toml)
+        echo "  $applied"
+        case "$applied" in *unchanged*) ;; *) ROUTES_CHANGED=1 ;; esac
+    fi
 else
+    if [ -n "$(env_file_value LLM_CONFIG)" ]; then
+        echo "  warning: .env sets LLM_CONFIG and there is no deploy/llm.toml: Scout will not start without the file it names" >&2
+    fi
     step "no deploy/llm.toml: removing configmap scout-llm if present" \
         && "${SSH[@]}" 'kubectl -n scout delete configmap scout-llm --ignore-not-found'
 fi
@@ -281,6 +291,9 @@ if step "set image scout:$SHA (and restart the pod if it already ran that name)"
     "${SSH[@]}" "kubectl -n scout set image deployment/scout scout=scout:$SHA"
     if [ "$running" = "scout:$SHA" ] && [ "$BUILT" -eq 1 ]; then
         echo "  the deployment already ran scout:$SHA and this deploy built it again: restarting the pod onto it"
+        "${SSH[@]}" "kubectl -n scout rollout restart deployment/scout"
+    elif [ "$running" = "scout:$SHA" ] && [ "$ROUTES_CHANGED" -eq 1 ]; then
+        echo "  the model routes changed and the image did not: restarting the pod to read them"
         "${SSH[@]}" "kubectl -n scout rollout restart deployment/scout"
     fi
 fi

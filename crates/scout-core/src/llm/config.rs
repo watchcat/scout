@@ -99,6 +99,7 @@ impl Layout {
             if t.api != "chat" {
                 bail!("target {}: api = {:?} is not spoken yet; only \"chat\" is", t.name, t.api);
             }
+            url::Url::parse(&t.base_url).with_context(|| format!("target {}: base_url {:?} is no address", t.name, t.base_url))?;
             let api_key = get(&t.key_env)
                 .filter(|v| !v.trim().is_empty())
                 .with_context(|| format!("target {}: {} is not set", t.name, t.key_env))?;
@@ -114,6 +115,14 @@ impl Layout {
             breaker_open: secs(file.limits.breaker_open_secs, d.breaker_open),
             breaker_max: secs(file.limits.breaker_max_secs, d.breaker_max),
         };
+        for (name, value) in [("first_byte_secs", limits.first_byte), ("answer_secs", limits.answer), ("breaker_open_secs", limits.breaker_open)] {
+            if value.is_zero() {
+                bail!("[limits] {name} = 0 would fail every call at once; give it a second or more");
+            }
+        }
+        if limits.breaker_max < limits.breaker_open {
+            bail!("[limits] breaker_max_secs is less than breaker_open_secs");
+        }
         let roles = file.role.into_iter().map(|(name, r)| (name, RoleSpec { default: r.default, fallback: r.fallback })).collect();
         Ok(Self { targets, tiers: file.tier, roles, limits })
     }
@@ -212,6 +221,8 @@ default = "cheap"
         assert!(broken("[role.main]", "[role.mian]").contains("mian"));
         assert!(broken("model = \"muse-spark-1.1\"", "model = \"muse-spark-1.1\"\napi = \"responses\"").contains("responses"));
         assert!(broken("retries = 1", "retrys = 1").contains("retrys"), "a misspelt key is not silently ignored");
+        assert!(broken("first_byte_secs = 5", "first_byte_secs = 0").contains("first_byte_secs"), "a limit of nothing fails every call");
+        assert!(broken("https://api.meta.ai/v1", "api.meta.ai").contains("muse"), "an address that is not one is said at start-up, not at the first call");
         // photo needs images; a tier of muse alone cannot serve it.
         assert!(broken("cheap = [\"muse\", \"m3\"]", "cheap = [\"muse\"]").contains("photo"));
         assert!(broken("[role.main]\ndefault = \"standard\"", "").contains("main"), "main is the one role a file must name");

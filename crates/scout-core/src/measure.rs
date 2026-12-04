@@ -74,7 +74,7 @@ pub async fn delivery_as_read(page: &str, country: &str, side: &crate::config::S
     let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).build()?;
     let gateway = crate::llm::Gateway::new(
         crate::llm::Routes::single(&side.base_url, &side.api_key, &side.model)?,
-        crate::llm::Limits::default(),
+        crate::llm::Limits::legacy(),
         None,
     );
     // A set of its own: this question is no run's, and its counts are

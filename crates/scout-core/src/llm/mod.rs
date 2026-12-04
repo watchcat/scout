@@ -49,6 +49,17 @@ impl Default for Limits {
     }
 }
 
+impl Limits {
+    /// For the routes today's variables describe, where a role has one
+    /// target and a call that gives up on it has nowhere to go. The wait
+    /// for a stream's first chunk is set past the run's own 90 s stall
+    /// guard, so a slow first answer ends as it always has — the guard,
+    /// then the write-up from what was gathered — and not as an error.
+    pub fn legacy() -> Self {
+        Self { first_byte: Duration::from_secs(120), ..Self::default() }
+    }
+}
+
 #[cfg(test)]
 impl Limits {
     /// The same policy, with waits a test can sit through.

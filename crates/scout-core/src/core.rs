@@ -139,7 +139,7 @@ impl Core {
                 tracing::info!(targets = layout.targets.len(), tiers = layout.tiers.len(), "model routes come from LLM_CONFIG");
                 crate::llm::Gateway::new(crate::llm::Routes::from_layout(layout)?, layout.limits, Some(store.clone()))
             }
-            None => crate::llm::Gateway::new(crate::llm::Routes::legacy(&cfg)?, crate::llm::Limits::default(), Some(store.clone())),
+            None => crate::llm::Gateway::new(crate::llm::Routes::legacy(&cfg)?, crate::llm::Limits::legacy(), Some(store.clone())),
         };
         let ebay = cfg.ebay_credentials.clone().map(|(id, secret)| {
             crate::tools::ebay::EbayClient::new(

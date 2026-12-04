@@ -12,8 +12,6 @@ struct State {
     open_until: Option<Instant>,
     /// The wait in force, doubled by each failed probe.
     wait: Duration,
-    /// A probe is out and has not come back.
-    probing: bool,
 }
 
 /// Per target, in memory, for this process. A target that keeps failing
@@ -31,18 +29,26 @@ impl Breaker {
         Self { after, open_for, max, clock, states: Mutex::new(HashMap::new()) }
     }
 
-    /// Whether a call may go to `name` now. While open, no; once the wait
-    /// is over, yes to one caller — the probe — and no to the rest until
-    /// it reports.
-    pub fn allows(&self, name: &str) -> bool {
+    /// Whether `name` is being passed over now: open, and its wait not
+    /// yet over. Asks without changing anything.
+    pub fn is_shut(&self, name: &str) -> bool {
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
+        states.get(name).and_then(|state| state.open_until).is_some_and(|until| (self.clock)() < until)
+    }
+
+    /// A call is about to go to `name`. If that makes it the probe of an
+    /// open breaker whose wait is over, the breaker shuts again for one
+    /// more wait while the probe finds out — so everyone else passes the
+    /// target over meanwhile, and a probe that never reports (a caller
+    /// that gave up, an answer that neither counts nor clears) costs one
+    /// wait and not for ever.
+    pub fn probe(&self, name: &str) {
         let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(state) = states.get_mut(name) else { return true };
-        let Some(until) = state.open_until else { return true };
-        if (self.clock)() < until || state.probing {
-            return false;
+        let Some(state) = states.get_mut(name) else { return };
+        let now = (self.clock)();
+        if state.open_until.is_some_and(|until| now >= until) {
+            state.open_until = Some(now + state.wait);
         }
-        state.probing = true;
-        true
     }
 
     /// `name` answered. Returns whether that closed an open breaker.
@@ -62,7 +68,6 @@ impl Breaker {
             // The probe failed: shut again, for twice as long.
             state.wait = (state.wait * 2).min(self.max);
             state.open_until = Some(now + state.wait);
-            state.probing = false;
             false
         } else if state.failures >= self.after {
             state.wait = self.open_for;
@@ -90,7 +95,6 @@ impl Breaker {
     fn reopen(&self, state: &mut State) -> bool {
         state.wait = (state.wait * 2).min(self.max);
         state.open_until = Some((self.clock)() + state.wait);
-        state.probing = false;
         false
     }
 }
@@ -119,10 +123,10 @@ mod tests {
         assert!(!b.failed("a") && !b.failed("a"));
         assert!(!b.succeeded("a"), "it was not open, so nothing closed");
         assert!(!b.failed("a") && !b.failed("a"));
-        assert!(b.allows("a"), "two since the success");
+        assert!(!b.is_shut("a"), "two since the success");
         assert!(b.failed("a"), "the third opens it, and says so");
-        assert!(!b.allows("a"));
-        assert!(b.allows("b"), "one target's failures are its own");
+        assert!(b.is_shut("a"));
+        assert!(!b.is_shut("b"), "one target's failures are its own");
     }
 
     #[test]
@@ -132,12 +136,13 @@ mod tests {
             b.failed("a");
         }
         pass(&now, 29);
-        assert!(!b.allows("a"));
+        assert!(b.is_shut("a"));
         pass(&now, 2);
-        assert!(b.allows("a"), "the probe");
-        assert!(!b.allows("a"), "and only the one, until it comes back");
+        assert!(!b.is_shut("a"), "open to a probe");
+        b.probe("a");
+        assert!(b.is_shut("a"), "and only the one: the rest pass it over while the probe is out");
         assert!(b.succeeded("a"), "closing is reported, for the gauge");
-        assert!(b.allows("a") && b.allows("a"));
+        assert!(!b.is_shut("a"));
     }
 
     #[test]
@@ -149,11 +154,12 @@ mod tests {
         let mut wait = 30;
         for _ in 0..6 {
             pass(&now, wait + 1);
-            assert!(b.allows("a"), "probe after {wait}s");
+            assert!(!b.is_shut("a"), "probe after {wait}s");
+            b.probe("a");
             b.failed("a");
             wait = (wait * 2).min(300);
             pass(&now, wait - 1);
-            assert!(!b.allows("a"), "still shut {}s into a wait of {wait}s", wait - 1);
+            assert!(b.is_shut("a"), "still shut {}s into a wait of {wait}s", wait - 1);
             // Back to the moment the probe failed, for the next round.
             *now.lock().unwrap() -= Duration::from_secs(wait - 1);
         }
@@ -164,7 +170,22 @@ mod tests {
     fn a_refused_key_opens_it_at_once() {
         let (b, _now) = breaker();
         assert!(b.open("a"));
-        assert!(!b.allows("a"));
+        assert!(b.is_shut("a"));
         assert!(!b.open("a"), "already open: nothing new to report");
+    }
+
+    #[test]
+    fn a_probe_that_never_reports_costs_one_more_wait_and_not_for_ever() {
+        // The caller gave up, or the answer was one that neither counts
+        // against the target nor clears it. Nothing comes back.
+        let (b, now) = breaker();
+        for _ in 0..3 {
+            b.failed("a");
+        }
+        pass(&now, 31);
+        b.probe("a");
+        assert!(b.is_shut("a"));
+        pass(&now, 31);
+        assert!(!b.is_shut("a"), "the next call may try it again");
     }
 }

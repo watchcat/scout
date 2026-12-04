@@ -84,6 +84,9 @@ spec:
             capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: data, mountPath: /data }
+            - { name: llm, mountPath: /etc/scout, readOnly: true }
       volumes:
+        - name: llm
+          configMap: { name: scout-llm, optional: true }
         - name: data
           persistentVolumeClaim: { claimName: scout-data }

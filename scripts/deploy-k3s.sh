@@ -165,6 +165,19 @@ step "kubectl create secret scout (bot keys only)" \
     && grep -vE "$NOT_THE_BOTS" .env | "${SSH[@]}" 'kubectl -n scout create secret generic scout \
          --from-env-file=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -'
 
+# The model routes are a file, not a secret: deploy/llm.toml if there is
+# one, as the ConfigMap the pod mounts at /etc/scout. LLM_CONFIG in .env
+# is what makes Scout read it; without the file the ConfigMap is removed,
+# so a deleted file is not still mounted.
+if [ -f deploy/llm.toml ]; then
+    step "kubectl create configmap scout-llm" \
+        && "${SSH[@]}" 'kubectl -n scout create configmap scout-llm \
+             --from-file=llm.toml=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -' < deploy/llm.toml
+else
+    step "no deploy/llm.toml: removing configmap scout-llm if present" \
+        && "${SSH[@]}" 'kubectl -n scout delete configmap scout-llm --ignore-not-found'
+fi
+
 # Only if there are any: the cluster is usable before R2 is set up.
 if [ "$DRY_RUN" -eq 0 ] && grep -qE '^(AWS_|RESTIC_)' .env; then
     echo "  creating secret scout-offsite (backup keys only)"

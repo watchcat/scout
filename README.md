@@ -432,6 +432,7 @@ compiles from source.
 | `FLIGHT_MODEL` | no | `LLM_MODEL` | the model the flight agent runs on |
 | `SIDE_LLM_MODEL` | no | — | a second model for the tool-less side calls only (titles, the continuation check, mail extraction, photo and page reading, a shop's delivery page); `/metrics` counts each call's tokens and time by model |
 | `SIDE_LLM_BASE_URL` + `SIDE_LLM_API_KEY` | no | the main provider's | where that model lives, if elsewhere |
+| `LLM_CONFIG` | no | — | a file of model targets, tiers and roles, for more than one provider with retry and failover between them; see `deploy/llm.example.toml`. When set, it decides every route |
 | `KAGI_API_KEY` | **yes** | — | search: small-retailer coverage, `site:` scoping |
 | `PERPLEXITY_API_KEY` | no | — | second engine, merged with Kagi; carries the multi-language fan-out cheaply |
 | `EBAY_CLIENT_ID` + `EBAY_CLIENT_SECRET` | no | — | eBay Browse API: live prices, condition, shipping |

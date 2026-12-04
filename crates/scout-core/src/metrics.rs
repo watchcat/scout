@@ -32,6 +32,9 @@ const MAX_VALUE: usize = 64;
 /// wrap-up after a cut-short run can add a minute on top.
 const RUN_BUCKETS: &[f64] = &[1.0, 2.5, 5.0, 10.0, 20.0, 30.0, 60.0, 90.0, 120.0, 180.0, 240.0, 300.0, 600.0];
 
+/// Bounds for a model call's time, to its first chunk and in all.
+const MODEL_BUCKETS: &[f64] = &[0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0];
+
 /// Upper bounds, in seconds, for a wait on the store's lock: from an
 /// uncontended take, well under a tenth of a millisecond, up to a backup
 /// holding it for seconds.
@@ -116,6 +119,16 @@ impl Counter {
             out.push_str(&format!("{name}{{{}}} {n}\n", pairs.join(",")));
         }
     }
+
+    /// `render`, for a count kept in millionths: the page shows the unit.
+    fn render_millionths(&self, out: &mut String, name: &str, help: &str) {
+        header(out, name, help, "counter");
+        for (values, n) in self.values.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            let pairs: Vec<String> =
+                self.labels.iter().zip(values).map(|(label, value)| format!("{label}=\"{}\"", escape(value))).collect();
+            out.push_str(&format!("{name}{{{}}} {:.6}\n", pairs.join(","), *n as f64 / 1_000_000.0));
+        }
+    }
 }
 
 fn header(out: &mut String, name: &str, help: &str, kind: &str) {
@@ -160,6 +173,16 @@ pub struct Metrics {
     side_call_ms: Counter,
     delivery_terms: Counter,
     compared_offers: Counter,
+    model_calls: Counter,
+    model_call_tokens: Counter,
+    model_call_ms: Counter,
+    /// In millionths of a dollar, so a counter of whole numbers holds it.
+    model_cost: Counter,
+    model_failovers: Counter,
+    model_first_byte: Histogram,
+    model_call_duration: Histogram,
+    /// Targets by (provider, model), and whether each one's breaker is open.
+    breakers: Mutex<BTreeMap<(String, String), bool>>,
 }
 
 impl Default for Metrics {
@@ -186,6 +209,14 @@ impl Default for Metrics {
             side_call_ms: Counter::new(&["call", "model"]),
             delivery_terms: Counter::new(&["outcome"]),
             compared_offers: Counter::new(&["shipping"]),
+            model_calls: Counter::new(&["role", "provider", "model", "outcome"]),
+            model_call_tokens: Counter::new(&["role", "provider", "model", "kind"]),
+            model_call_ms: Counter::new(&["role", "provider", "model"]),
+            model_cost: Counter::new(&["role", "provider", "model"]),
+            model_failovers: Counter::new(&["role", "from", "to"]),
+            model_first_byte: Histogram::new(MODEL_BUCKETS),
+            model_call_duration: Histogram::new(MODEL_BUCKETS),
+            breakers: Mutex::new(BTreeMap::new()),
         }
     }
 }
@@ -305,6 +336,40 @@ impl Metrics {
         }
     }
 
+    /// A model call on one target ended: `ok`, `cached`, `empty`, `failed`
+    /// or `timeout`, after `took`, having used `used` and cost `cost_usd`
+    /// at list price. One call that failed over is counted once a target.
+    #[allow(clippy::too_many_arguments)]
+    pub fn model_call(&self, role: &str, provider: &str, model: &str, outcome: &str, took: Duration, used: rig::completion::Usage, cost_usd: f64) {
+        self.model_calls.add(&[role, provider, model, outcome]);
+        for (kind, n) in [
+            ("input", used.input_tokens),
+            ("cached", used.cached_input_tokens),
+            ("output", used.output_tokens),
+            ("reasoning", used.reasoning_tokens),
+        ] {
+            self.model_call_tokens.add_n(&[role, provider, model, kind], n);
+        }
+        self.model_call_ms.add_n(&[role, provider, model], took.as_millis().min(u64::MAX as u128) as u64);
+        self.model_cost.add_n(&[role, provider, model], (cost_usd.max(0.0) * 1_000_000.0).round() as u64);
+        self.model_call_duration.observe(took);
+    }
+
+    /// How long a streamed model call waited for its first chunk.
+    pub fn model_first_byte(&self, took: Duration) {
+        self.model_first_byte.observe(took);
+    }
+
+    /// A call that `from` failed was answered by `to`.
+    pub fn model_failover(&self, role: &str, from: &str, to: &str) {
+        self.model_failovers.add(&[role, from, to]);
+    }
+
+    /// A target's breaker opened or closed.
+    pub fn model_breaker(&self, provider: &str, model: &str, open: bool) {
+        self.breakers.lock().unwrap_or_else(|e| e.into_inner()).insert((provider.to_string(), model.to_string()), open);
+    }
+
     /// One shop's delivery terms were wanted for a comparison: `kept` when
     /// the table answered, the reading's own status when the shop was read
     /// now, `spent` when the request's allowance of new shops was gone and
@@ -350,6 +415,17 @@ impl Metrics {
         self.delivery_terms.render(&mut out, "scout_delivery_terms_total", "Shops whose delivery terms a comparison wanted, by what came of it: kept (answered from the table), what a read made of the shop's page (terms, not_delivered, depends, silent, no_page, unread), spent (past the request's allowance of new shops) or late (the read outran its deadline); and no_country, once a comparison that had offers to ask about when the profile names no delivery country.");
         self.compared_offers.render(&mut out, "scout_compared_offers_total", "Offers compare_prices ranked, by where their shipping came from: offer (the model handed it over), delivery_page (the shop's kept terms) or unknown.");
         self.search_results.render(&mut out, "scout_search_results_total", "Hits from search_web calls, by source (kagi_N is the Nth query, kagi_1 the user's own) and what became of them: kept for the model, a duplicate of an earlier entry, or cut for want of room.");
+        self.model_calls.render(&mut out, "scout_model_calls_total", "Model calls, one per target tried, by role, provider, model and how each ended: ok, cached, empty (all reasoning, nothing said), failed, timeout.");
+        self.model_call_tokens.render(&mut out, "scout_model_call_tokens_total", "Tokens the model calls used, by role, provider, model and kind; cached is part of input and reasoning part of output.");
+        self.model_call_ms.render(&mut out, "scout_model_call_ms_total", "Milliseconds the model calls took, by role, provider and model; divide by the calls for a mean.");
+        self.model_cost.render_millionths(&mut out, "scout_model_cost_usd_total", "What the model calls cost at list price, in US dollars, by role, provider and model.");
+        self.model_failovers.render(&mut out, "scout_model_failovers_total", "Model calls one target failed and another answered, by role and the two targets.");
+        self.model_first_byte.render(&mut out, "scout_model_first_byte_seconds", "How long a streamed model call waited for its first chunk.");
+        self.model_call_duration.render(&mut out, "scout_model_call_seconds", "How long a model call on one target took, start to end.");
+        header(&mut out, "scout_model_breaker_open", "1 while a model target is being skipped after failing, 0 once it answers again.", "gauge");
+        for ((provider, model), open) in self.breakers.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            out.push_str(&format!("scout_model_breaker_open{{provider=\"{}\",model=\"{}\"}} {}\n", escape(provider), escape(model), u8::from(*open)));
+        }
         out
     }
 }
@@ -934,5 +1010,40 @@ mod tests {
         assert!(page.contains("scout_tool_calls_total{tool=\"other\",status=\"failed\"} 2\n"), "the outcome is kept");
         assert!(page.contains("scout_tool_calls_total{tool=\"tool_0\",status=\"ok\"} 2\n"));
         assert!(!page.contains("invented_by_the_model"));
+    }
+
+    #[test]
+    fn a_model_call_is_counted_by_role_provider_and_model() {
+        let m = Metrics::default();
+        let mut used = rig::completion::Usage::new();
+        used.input_tokens = 7;
+        used.cached_input_tokens = 2;
+        used.output_tokens = 3;
+        used.reasoning_tokens = 1;
+
+        m.model_call("title", "api.minimax.io", "minimax-m3", "ok", Duration::from_millis(1500), used, 0.0125);
+        m.model_first_byte(Duration::from_millis(400));
+        m.model_failover("main", "minimax-m3", "muse-spark");
+        m.model_breaker("api.minimax.io", "minimax-m3", true);
+
+        let page = m.render();
+        for line in [
+            "scout_model_calls_total{role=\"title\",provider=\"api.minimax.io\",model=\"minimax-m3\",outcome=\"ok\"} 1",
+            "scout_model_call_tokens_total{role=\"title\",provider=\"api.minimax.io\",model=\"minimax-m3\",kind=\"input\"} 7",
+            "scout_model_call_tokens_total{role=\"title\",provider=\"api.minimax.io\",model=\"minimax-m3\",kind=\"cached\"} 2",
+            "scout_model_call_tokens_total{role=\"title\",provider=\"api.minimax.io\",model=\"minimax-m3\",kind=\"output\"} 3",
+            "scout_model_call_tokens_total{role=\"title\",provider=\"api.minimax.io\",model=\"minimax-m3\",kind=\"reasoning\"} 1",
+            "scout_model_call_ms_total{role=\"title\",provider=\"api.minimax.io\",model=\"minimax-m3\"} 1500",
+            "scout_model_cost_usd_total{role=\"title\",provider=\"api.minimax.io\",model=\"minimax-m3\"} 0.012500",
+            "scout_model_failovers_total{role=\"main\",from=\"minimax-m3\",to=\"muse-spark\"} 1",
+            "scout_model_breaker_open{provider=\"api.minimax.io\",model=\"minimax-m3\"} 1",
+            "scout_model_first_byte_seconds_count 1",
+            "scout_model_call_seconds_count 1",
+        ] {
+            assert!(page.contains(&format!("{line}\n")), "{line} is missing:\n{page}");
+        }
+
+        m.model_breaker("api.minimax.io", "minimax-m3", false);
+        assert!(m.render().contains("scout_model_breaker_open{provider=\"api.minimax.io\",model=\"minimax-m3\"} 0\n"));
     }
 }

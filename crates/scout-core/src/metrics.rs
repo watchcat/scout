@@ -176,6 +176,7 @@ pub struct Metrics {
     /// In millionths of a dollar, so a counter of whole numbers holds it.
     model_cost: Counter,
     model_failovers: Counter,
+    model_choices: Counter,
     model_first_byte: Histogram,
     model_call_duration: Histogram,
     /// Targets by (provider, model), and whether each one's breaker is open.
@@ -208,6 +209,7 @@ impl Default for Metrics {
             model_call_ms: Counter::new(&["role", "provider", "model"]),
             model_cost: Counter::new(&["role", "provider", "model"]),
             model_failovers: Counter::new(&["role", "from", "to"]),
+            model_choices: Counter::new(&["role", "tier", "outcome"]),
             model_first_byte: Histogram::new(MODEL_BUCKETS),
             model_call_duration: Histogram::new(MODEL_BUCKETS),
             breakers: Mutex::new(BTreeMap::new()),
@@ -338,6 +340,13 @@ impl Metrics {
         self.model_failovers.add(&[role, from, to]);
     }
 
+    /// The chooser was asked for `role` and said `tier` (`none` when it
+    /// said nothing): `used`, or why not — `shadow`, `unsure`, `timeout`,
+    /// `error`.
+    pub fn model_choice(&self, role: &str, tier: &str, outcome: &str) {
+        self.model_choices.add(&[role, tier, outcome]);
+    }
+
     /// A target's breaker opened or closed.
     pub fn model_breaker(&self, provider: &str, model: &str, open: bool) {
         self.breakers.lock().unwrap_or_else(|e| e.into_inner()).insert((provider.to_string(), model.to_string()), open);
@@ -390,6 +399,7 @@ impl Metrics {
         self.model_call_ms.render(&mut out, "scout_model_call_ms_total", "Milliseconds the model calls took, by role, provider and model; divide by the calls for a mean.");
         self.model_cost.render_millionths(&mut out, "scout_model_cost_usd_total", "What the model calls cost at list price, in US dollars, by role, provider and model.");
         self.model_failovers.render(&mut out, "scout_model_failovers_total", "Model calls one target failed and another answered, by role and the two targets.");
+        self.model_choices.render(&mut out, "scout_model_choices_total", "Questions put to the chooser, by role, the tier it picked (none when it did not answer) and what came of it: used, shadow (recorded only), unsure (under the confidence asked for), timeout, error.");
         self.model_first_byte.render(&mut out, "scout_model_first_byte_seconds", "How long a streamed model call waited for its first chunk.");
         self.model_call_duration.render(&mut out, "scout_model_call_seconds", "How long a model call on one target took, start to end.");
         header(&mut out, "scout_model_breaker_open", "1 while a model target is being skipped after failing, 0 once it answers again.", "gauge");
@@ -1015,5 +1025,17 @@ mod tests {
 
         m.model_breaker("api.minimax.io", "minimax-m3", false);
         assert!(m.render().contains("scout_model_breaker_open{provider=\"api.minimax.io\",model=\"minimax-m3\"} 0\n"));
+    }
+
+    #[test]
+    fn a_model_choice_is_counted_by_role_tier_and_what_came_of_it() {
+        let m = Metrics::default();
+        m.model_choice("main", "cheap", "used");
+        m.model_choice("main", "cheap", "used");
+        m.model_choice("flight", "none", "timeout");
+
+        let out = m.render();
+        assert!(out.contains("scout_model_choices_total{role=\"main\",tier=\"cheap\",outcome=\"used\"} 2"), "{out}");
+        assert!(out.contains("scout_model_choices_total{role=\"flight\",tier=\"none\",outcome=\"timeout\"} 1"), "{out}");
     }
 }

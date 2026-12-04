@@ -10,12 +10,14 @@
 
 mod backend;
 mod breaker;
+mod config;
 mod failure;
 mod gateway;
 mod record;
 mod route;
 mod target;
 
+pub(crate) use config::Layout;
 pub(crate) use gateway::{Ctx, Gateway, GatewayModel};
 pub(crate) use route::{Role, Routes};
 
@@ -23,7 +25,7 @@ use std::time::Duration;
 
 /// The gateway's numbers. Starting values, none of them measured.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Limits {
+pub struct Limits {
     /// More tries on one target after its first, for a failure worth one.
     pub retries: usize,
     /// How long a stream may take to say its first chunk.
@@ -56,5 +58,31 @@ impl Limits {
     /// The same policy, with waits a test can sit through.
     pub fn for_tests() -> Self {
         Self { first_byte: Duration::from_millis(200), answer: Duration::from_millis(200), ..Self::default() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn nothing_outside_this_module_builds_a_provider_client() {
+        // A client built elsewhere is a model call the gateway never sees:
+        // no row, no retry, no second target.
+        for (name, src) in [
+            ("agent.rs", include_str!("../agent.rs")),
+            ("core.rs", include_str!("../core.rs")),
+            ("run.rs", include_str!("../run.rs")),
+            ("flights.rs", include_str!("../flights.rs")),
+            ("specialist.rs", include_str!("../specialist.rs")),
+            ("vision.rs", include_str!("../vision.rs")),
+            ("inbox.rs", include_str!("../inbox.rs")),
+            ("measure.rs", include_str!("../measure.rs")),
+            ("watch.rs", include_str!("../watch.rs")),
+            ("tools/delivery.rs", include_str!("../tools/delivery.rs")),
+        ] {
+            let src = &src[..src.find("#[cfg(test)]").unwrap_or(src.len())];
+            for forbidden in ["CompletionsClient", "providers::openai", "llm_client("] {
+                assert!(!src.contains(forbidden), "{name} reaches a provider past the gateway: {forbidden}");
+            }
+        }
     }
 }

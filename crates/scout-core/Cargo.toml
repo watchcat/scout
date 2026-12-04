@@ -32,6 +32,7 @@ unicode-normalization = "0.1.25"
 # Chromes the same way; tempfile brings this crate in already and only its
 # `process` part is added.
 rustix = { version = "1", features = ["process"] }
+toml = "1.2.3"
 
 [dev-dependencies]
 wiremock = "0.6"

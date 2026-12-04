@@ -1,0 +1,49 @@
+# Scout's routes to its models. Copy to deploy/llm.toml, edit, and set
+# LLM_CONFIG to where the running process finds it (in the pod:
+# /etc/scout/llm.toml). Without LLM_CONFIG none of this is read, and the
+# LLM_*, FLIGHT_MODEL and SIDE_LLM_* variables decide as before.
+#
+# No secret goes in this file: a target names the variable its key is in.
+
+# Each of these is optional; the values shown are the defaults.
+[limits]
+retries = 2             # more tries on one target, for a 429, a 5xx or a refused connection
+first_byte_secs = 20    # how long a streamed answer may take to begin
+answer_secs = 120       # how long a whole, non-streamed answer may take
+breaker_after = 3       # failures in a row before a target is skipped
+breaker_open_secs = 30  # for this long the first time
+breaker_max_secs = 300  # doubling, on each failed probe, up to this
+
+# One model at one provider. `can` is what it may be asked for; `price`
+# is USD per million tokens at list price, and decides the cost column.
+[[target]]
+name = "m3"
+base_url = "https://api.minimax.io/v1"
+key_env = "LLM_API_KEY"
+model = "minimax-m3"
+can = ["tools", "images"]
+price = { input = 0.0, cached = 0.0, output = 0.0 }
+
+[[target]]
+name = "second"
+base_url = "https://api.example.com/v1"
+key_env = "SECOND_LLM_API_KEY"
+model = "the-provider's-model-id"
+can = ["tools"]
+price = { input = 0.0, cached = 0.0, output = 0.0 }
+
+# A tier is an order to try targets in.
+[tier]
+standard = ["m3", "second"]
+cheap = ["second", "m3"]
+
+# Which tier a role starts on, and optionally one to fall to. `main` is
+# required, and is what every role not named here uses. The roles: main,
+# flight, wrap_up, title, continuation, extract, photo, page, delivery.
+# main and flight need a target that can do tools; photo and page, images.
+[role.main]
+default = "standard"
+
+[role.title]
+default = "cheap"
+fallback = "standard"

@@ -116,6 +116,54 @@ impl Routes {
                 .collect(),
         ))
     }
+
+    /// The routes a file describes, or what is wrong with it. Everything a
+    /// run could trip over later is refused here, at start-up: a name
+    /// that points at nothing, and a tier that cannot serve a role that
+    /// reaches it.
+    pub fn from_layout(layout: &super::Layout) -> anyhow::Result<Self> {
+        use anyhow::{bail, Context};
+        let mut targets: HashMap<&str, Arc<Target>> = HashMap::new();
+        for spec in &layout.targets {
+            let target = Target::chat(&spec.name, &spec.base_url, &spec.api_key, &spec.model, &spec.can, spec.price)?;
+            if targets.insert(spec.name.as_str(), Arc::new(target)).is_some() {
+                bail!("two targets are named {}", spec.name);
+            }
+        }
+        for (tier, names) in &layout.tiers {
+            if names.is_empty() {
+                bail!("tier {tier} names no target");
+            }
+            if let Some(unknown) = names.iter().find(|name| !targets.contains_key(name.as_str())) {
+                bail!("tier {tier} names {unknown}, which is no target");
+            }
+        }
+        if let Some(unknown) = layout.roles.keys().find(|name| Role::named(name).is_none()) {
+            bail!("[role.{unknown}] is no role; the roles are {}", Role::ALL.map(Role::as_str).join(", "));
+        }
+        let main = layout.roles.get("main").context("the file has no [role.main], which every unnamed role uses")?;
+
+        let mut by_role = HashMap::new();
+        for role in Role::ALL {
+            let spec = layout.roles.get(role.as_str()).unwrap_or(main);
+            let mut hops: Vec<Hop> = Vec::new();
+            for (tier, picked) in std::iter::once((&spec.default, "default")).chain(spec.fallback.iter().map(|t| (t, "fallback"))) {
+                let names = layout.tiers.get(tier).with_context(|| format!("role {} uses tier {tier}, which is no tier", role.as_str()))?;
+                let able: Vec<&Arc<Target>> =
+                    names.iter().map(|name| &targets[name.as_str()]).filter(|t| role.needs().iter().all(|need| t.can(*need))).collect();
+                if able.is_empty() {
+                    bail!("tier {tier} holds no target that can serve {} (it needs {:?})", role.as_str(), role.needs());
+                }
+                for target in able {
+                    if !hops.iter().any(|hop| Arc::ptr_eq(&hop.target, target)) {
+                        hops.push(Hop { target: target.clone(), tier: tier.clone(), picked });
+                    }
+                }
+            }
+            by_role.insert(role, hops);
+        }
+        Ok(Self::new(by_role))
+    }
 }
 
 fn fixed(target: &Arc<Target>) -> Hop {

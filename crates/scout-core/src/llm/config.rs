@@ -23,6 +23,28 @@ pub struct TargetSpec {
 pub struct RoleSpec {
     pub default: String,
     pub fallback: Option<String>,
+    /// The tiers the chooser may send this role to. Empty: never asked.
+    pub choose_from: Vec<String>,
+}
+
+/// The chooser as the file describes it, its key already looked up. A
+/// file whose chooser is `off` has none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChooserSpec {
+    /// Whether a run goes where the chooser says. Otherwise the answer is
+    /// only written down: shadow.
+    pub live: bool,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    /// The least confidence an answer is followed at.
+    pub confidence: f64,
+    /// How long the one try may take.
+    pub timeout: Duration,
+    /// USD per million input tokens; output is free.
+    pub price_input: f64,
+    /// What each tier is for, in a sentence the chooser reads.
+    pub describe: BTreeMap<String, String>,
 }
 
 /// The whole file, read. Plain data: `Routes::from_layout` is what builds
@@ -33,6 +55,7 @@ pub struct Layout {
     pub tiers: BTreeMap<String, Vec<String>>,
     pub roles: BTreeMap<String, RoleSpec>,
     pub limits: Limits,
+    pub chooser: Option<ChooserSpec>,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +63,7 @@ pub struct Layout {
 struct FileToml {
     #[serde(default)]
     limits: LimitsToml,
+    chooser: Option<ChooserToml>,
     #[serde(default)]
     target: Vec<TargetToml>,
     #[serde(default)]
@@ -83,6 +107,22 @@ fn chat() -> String {
 struct RoleToml {
     default: String,
     fallback: Option<String>,
+    #[serde(default)]
+    choose_from: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChooserToml {
+    mode: String,
+    key_env: String,
+    base_url: Option<String>,
+    model: Option<String>,
+    confidence: Option<f64>,
+    timeout_ms: Option<u64>,
+    price_input: Option<f64>,
+    #[serde(default)]
+    describe: BTreeMap<String, String>,
 }
 
 impl Layout {
@@ -123,8 +163,46 @@ impl Layout {
         if limits.breaker_max < limits.breaker_open {
             bail!("[limits] breaker_max_secs is less than breaker_open_secs");
         }
-        let roles = file.role.into_iter().map(|(name, r)| (name, RoleSpec { default: r.default, fallback: r.fallback })).collect();
-        Ok(Self { targets, tiers: file.tier, roles, limits })
+        let chooser = match file.chooser {
+            None => None,
+            Some(c) => {
+                let live = match c.mode.as_str() {
+                    "off" => None,
+                    "shadow" => Some(false),
+                    "on" => Some(true),
+                    other => bail!("[chooser] mode = {other:?}; it is off, shadow or on"),
+                };
+                match live {
+                    None => None,
+                    Some(live) => {
+                        let base_url = c.base_url.unwrap_or_else(|| "https://api.typesafe.ai".to_string());
+                        url::Url::parse(&base_url).with_context(|| format!("[chooser] base_url {base_url:?} is no address"))?;
+                        let api_key = get(&c.key_env).filter(|v| !v.trim().is_empty()).with_context(|| format!("[chooser] {} is not set", c.key_env))?;
+                        let confidence = c.confidence.unwrap_or(0.6);
+                        if !(0.0..=1.0).contains(&confidence) {
+                            bail!("[chooser] confidence = {confidence}; it is a share, from 0 to 1");
+                        }
+                        let timeout = Duration::from_millis(c.timeout_ms.unwrap_or(1000));
+                        if timeout.is_zero() {
+                            bail!("[chooser] timeout_ms = 0 would fail every question at once");
+                        }
+                        Some(ChooserSpec {
+                            live,
+                            base_url,
+                            api_key,
+                            model: c.model.unwrap_or_else(|| "jev-latest".to_string()),
+                            confidence,
+                            timeout,
+                            price_input: c.price_input.unwrap_or(0.042),
+                            describe: c.describe,
+                        })
+                    }
+                }
+            }
+        };
+        let roles =
+            file.role.into_iter().map(|(name, r)| (name, RoleSpec { default: r.default, fallback: r.fallback, choose_from: r.choose_from })).collect();
+        Ok(Self { targets, tiers: file.tier, roles, limits, chooser })
     }
 }
 
@@ -234,5 +312,62 @@ default = "cheap"
         let layout = Layout::parse(text, &|_: &str| Some("k".to_string())).unwrap();
         Routes::from_layout(&layout).unwrap();
         assert_eq!(layout.limits, crate::llm::Limits::default(), "the example's limits are the defaults it says they are");
+    }
+
+    const CHOSEN: &str = r#"
+[chooser]
+mode = "shadow"
+key_env = "JEV_API_KEY"
+confidence = 0.7
+
+[chooser.describe]
+cheap = "A short or simple request."
+standard = "Several tool calls, a comparison or a plan."
+
+[role.main]
+default = "standard"
+choose_from = ["cheap", "standard"]
+"#;
+
+    fn chosen(extra: &str) -> String {
+        TWO.replace("[role.main]\ndefault = \"standard\"\n", "") + CHOSEN + extra
+    }
+
+    fn keys_with_jev(name: &str) -> Option<String> {
+        if name == "JEV_API_KEY" { Some("jk".into()) } else { keys(name) }
+    }
+
+    #[test]
+    fn a_chooser_is_read_with_its_defaults_and_what_each_tier_is_for() {
+        let layout = Layout::parse(&chosen(""), &keys_with_jev).unwrap();
+        let chooser = layout.chooser.expect("the file names a chooser");
+
+        assert!(!chooser.live, "shadow only records");
+        assert_eq!((chooser.api_key.as_str(), chooser.base_url.as_str(), chooser.model.as_str()), ("jk", "https://api.typesafe.ai", "jev-latest"));
+        assert!((chooser.confidence - 0.7).abs() < 1e-9);
+        assert_eq!(chooser.timeout, Duration::from_millis(1000));
+        assert!((chooser.price_input - 0.042).abs() < 1e-9);
+        assert_eq!(chooser.describe["cheap"], "A short or simple request.");
+        assert_eq!(layout.roles["main"].choose_from, vec!["cheap".to_string(), "standard".to_string()]);
+        assert!(layout.roles["title"].choose_from.is_empty());
+    }
+
+    #[test]
+    fn a_chooser_that_is_off_is_no_chooser_and_needs_no_key() {
+        let text = chosen("").replace("mode = \"shadow\"", "mode = \"off\"").replace("JEV_API_KEY", "NO_SUCH_KEY");
+        assert!(Layout::parse(&text, &keys_with_jev).unwrap().chooser.is_none());
+        assert!(Layout::parse(TWO, &keys).unwrap().chooser.is_none(), "nor is a file that never mentions one");
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_chooser_is_said_at_start_up() {
+        let broken = |from: &str, to: &str| Layout::parse(&chosen("").replace(from, to), &keys_with_jev).err().map(|e| format!("{e:#}")).unwrap_or_default();
+
+        assert!(broken("mode = \"shadow\"", "mode = \"maybe\"").contains("maybe"));
+        assert!(broken("key_env = \"JEV_API_KEY\"", "key_env = \"NO_SUCH_KEY\"").contains("NO_SUCH_KEY"));
+        assert!(broken("confidence = 0.7", "confidence = 1.7").contains("confidence"));
+        assert!(broken("confidence = 0.7", "confidence = 0.7\ntimeout_ms = 0").contains("timeout_ms"));
+        assert!(broken("confidence = 0.7", "confidence = 0.7\nbase_url = \"typesafe\"").contains("base_url"));
+        assert!(broken("mode = \"shadow\"", "mode = \"on\"").is_empty(), "on is a mode");
     }
 }

@@ -1,10 +1,11 @@
 //! The model an agent is built on.
 
 use super::backend::{Chunks, Final};
+use super::chooser::{self, Chooser};
 use super::record::{now_text, OpenCall};
 use super::route::{Hop, Role, Routes};
 use super::{failure, Limits};
-use crate::store::{ModelCallRow, Store};
+use crate::store::{ModelCallRow, ModelChoiceRow, Store};
 use futures::StreamExt;
 use rig::completion::message::AssistantContent;
 use rig::completion::{CompletionError, CompletionModel, CompletionRequest, CompletionResponse, Usage};
@@ -19,6 +20,8 @@ pub struct Gateway {
     pub(super) limits: Limits,
     pub(super) store: Option<Store>,
     pub(super) breaker: super::breaker::Breaker,
+    /// Who is asked which tier a run goes to; nobody, unless a file says.
+    pub(super) chooser: Option<Arc<Chooser>>,
 }
 
 /// Who a call is for, and where it is counted.
@@ -45,8 +48,18 @@ impl Ctx {
 
 impl Gateway {
     pub fn new(routes: Routes, limits: Limits, store: Option<Store>) -> Arc<Self> {
+        Self::build(routes, limits, store, None)
+    }
+
+    pub(super) fn build(routes: Routes, limits: Limits, store: Option<Store>, chooser: Option<Arc<Chooser>>) -> Arc<Self> {
         let breaker = super::breaker::Breaker::new(limits.breaker_after, limits.breaker_open, limits.breaker_max, Box::new(std::time::Instant::now));
-        Arc::new(Self { routes, limits, store, breaker })
+        Arc::new(Self { routes, limits, store, breaker, chooser })
+    }
+
+    /// The gateway a routes file describes, its chooser included.
+    pub fn from_layout(layout: &super::Layout, store: Option<Store>) -> anyhow::Result<Arc<Self>> {
+        let chooser = layout.chooser.as_ref().map(Chooser::new);
+        Ok(Self::build(Routes::from_layout(layout)?, layout.limits, store, chooser))
     }
 
     /// The model `role` is built on, for the length of one agent: what it
@@ -59,6 +72,7 @@ impl Gateway {
             deadline: None,
             stuck: Arc::new(std::sync::Mutex::new(None)),
             moved: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            chosen: Arc::new(tokio::sync::OnceCell::new()),
         }
     }
 
@@ -83,6 +97,9 @@ pub struct GatewayModel {
     /// Whether this run has changed target since it began. From then on
     /// its history holds another target's reasoning, on every turn.
     moved: Arc<std::sync::atomic::AtomicBool>,
+    /// The tier this run was chosen, asked for once and shared by every
+    /// clone: `None` inside is "the role's own".
+    chosen: Arc<tokio::sync::OnceCell<Option<String>>>,
 }
 
 impl GatewayModel {
@@ -127,10 +144,75 @@ impl GatewayModel {
         self.stuck.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// The role's targets in the order to try them: the one this run is
-    /// stuck to first, then the rest as configured.
-    fn order(&self) -> Vec<Hop> {
-        let mut hops = self.gateway.routes.of(self.role).to_vec();
+    /// The tier this run goes to, when a chooser said so. Asked on the
+    /// run's first call, with that call's request, and kept: a run is one
+    /// question, and its later turns stay where the first went.
+    async fn tier(&self, request: &CompletionRequest) -> Option<String> {
+        self.chosen.get_or_init(|| self.choose(request)).await.clone()
+    }
+
+    async fn choose(&self, request: &CompletionRequest) -> Option<String> {
+        let chooser = self.gateway.chooser.clone()?;
+        let options = self.gateway.routes.choices(self.role);
+        if options.is_empty() {
+            return None;
+        }
+        let state = chooser::state_of(self.role, request);
+        if chooser.live {
+            let asked = chooser.ask(self.role, &options, state).await;
+            return self.chose(&asked, true).await;
+        }
+        // Shadow: the question is put and its answer written down, and
+        // nothing waits for either.
+        let this = self.clone();
+        tokio::spawn(async move {
+            let asked = chooser.ask(this.role, &options, state).await;
+            this.chose(&asked, false).await;
+        });
+        None
+    }
+
+    /// Writes down what the chooser said, and returns the tier to use
+    /// when it is to be used.
+    async fn chose(&self, asked: &chooser::Asked, live: bool) -> Option<String> {
+        let used = live && asked.reason.is_none();
+        let reason = asked.reason.or((!live).then_some("shadow"));
+        self.ctx.metrics.model_choice(self.role.as_str(), asked.tier.as_deref().unwrap_or("none"), if used { "used" } else { reason.unwrap_or("shadow") });
+        if let Some(store) = self.gateway.store.clone() {
+            let row = ModelChoiceRow {
+                run_id: self.ctx.run_id,
+                account_id: self.ctx.account_id,
+                asked_at: now_text(),
+                role: self.role.as_str().to_string(),
+                mode: if live { "on" } else { "shadow" }.to_string(),
+                default_tier: self.gateway.routes.default_tier(self.role).to_string(),
+                tier: asked.tier.clone(),
+                confidence: asked.confidence,
+                scores: asked.scores.clone(),
+                used,
+                reason: reason.map(str::to_string),
+                took_ms: asked.took.as_millis().min(i64::MAX as u128) as i64,
+                input_tokens: i64::try_from(asked.input_tokens).unwrap_or(i64::MAX),
+                cost_usd: asked.cost_usd,
+            };
+            if let Err(e) = crate::core::blocking(move || store.record_model_choice(&row)).await {
+                tracing::warn!(error = %e, "could not record a model choice");
+            }
+        }
+        if !used {
+            return None;
+        }
+        if let (Some(observer), Some(tier)) = (&self.ctx.observer, &asked.tier) {
+            observer.event(&format!("model tier {tier} chosen ({:.2})", asked.confidence.unwrap_or(0.0)), false);
+        }
+        asked.tier.clone()
+    }
+
+    /// The role's targets in the order to try them — under `tier` when
+    /// one was chosen — with the one this run is stuck to first.
+    fn order(&self, tier: Option<&str>) -> Vec<Hop> {
+        let routes = &self.gateway.routes;
+        let mut hops = tier.and_then(|tier| routes.of_tier(self.role, tier)).unwrap_or_else(|| routes.of(self.role)).to_vec();
         if let Some(name) = self.stuck_to() {
             if let Some(at) = hops.iter().position(|hop| hop.target.name == name) {
                 let hop = hops.remove(at);
@@ -145,8 +227,8 @@ impl GatewayModel {
     /// whole order is tried anyway — a breaker passes a failing target over
     /// for another, never for nothing, and with one target configured
     /// there is no other.
-    fn to_try(&self) -> Vec<(usize, Hop)> {
-        let hops = self.order();
+    fn to_try(&self, tier: Option<&str>) -> Vec<(usize, Hop)> {
+        let hops = self.order(tier);
         let open: Vec<(usize, Hop)> =
             hops.iter().cloned().enumerate().filter(|(_, hop)| !self.gateway.breaker.is_shut(&hop.target.name)).collect();
         if open.is_empty() {
@@ -355,10 +437,11 @@ impl CompletionModel for GatewayModel {
     }
 
     async fn completion(&self, request: CompletionRequest) -> Result<CompletionResponse<Final>, CompletionError> {
+        let tier = self.tier(&request).await;
         let mut last = None;
         let mut failed_first: Option<String> = None;
         let mut thought_only: Option<CompletionResponse<Final>> = None;
-        'hops: for (position, hop) in &self.to_try() {
+        'hops: for (position, hop) in &self.to_try(tier.as_deref()) {
             if self.limit(self.gateway.limits.answer).is_none() {
                 break;
             }
@@ -419,9 +502,10 @@ impl CompletionModel for GatewayModel {
     }
 
     async fn stream(&self, request: CompletionRequest) -> Result<StreamingCompletionResponse<Final>, CompletionError> {
+        let tier = self.tier(&request).await;
         let mut last = None;
         let mut failed_first: Option<String> = None;
-        'hops: for (position, hop) in &self.to_try() {
+        'hops: for (position, hop) in &self.to_try(tier.as_deref()) {
             if self.limit(self.gateway.limits.first_byte).is_none() {
                 break;
             }
@@ -906,6 +990,7 @@ mod tests {
             limits,
             store: None,
             breaker: crate::llm::breaker::Breaker::new(limits.breaker_after, limits.breaker_open, limits.breaker_max, Box::new(move || *clock.lock().unwrap())),
+            chooser: None,
         });
         let stuck_to_b = gateway.model(Role::Main, Ctx::bare(metrics()));
         stuck_to_b.completion(request()).await.unwrap(); // a refuses its key and is shut; b answers
@@ -916,5 +1001,136 @@ mod tests {
         gateway.model(Role::Main, Ctx::bare(metrics())).completion(request()).await.unwrap();
 
         assert_eq!(a.times_asked(), 2, "a new run starts with a, whose wait is over");
+    }
+
+    use crate::llm::chooser::Chooser;
+    use std::time::Duration;
+
+    /// A Jev that picks `tier` with `confidence`, after `after`.
+    async fn jev_picks(tier: &str, confidence: f64, after: Duration) -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/v1/systemone"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_delay(after).set_body_json(serde_json::json!({
+                "model": "jev-1.14.0",
+                "answers": { "tier": { "type": "choice", "choice": tier, "confidence": confidence, "probabilities": { tier: confidence } } },
+                "usage": { "input_tokens": 400, "output_tokens": 30 },
+            })))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// Every role goes to `standard`; main may be chosen `cheap`, which
+    /// is `cheap` and then `standard`.
+    fn choosing(cheap: &Arc<Target>, standard: &Arc<Target>, chooser: Arc<Chooser>, store: Option<Store>) -> Arc<Gateway> {
+        let hop = |target: &Arc<Target>, tier: &str, picked| Hop { target: target.clone(), tier: tier.to_string(), picked };
+        let by_role: HashMap<Role, Vec<Hop>> = Role::ALL.into_iter().map(|role| (role, vec![hop(standard, "standard", "default")])).collect();
+        let mut chosen = HashMap::new();
+        chosen.insert((Role::Main, "cheap".to_string()), vec![hop(cheap, "cheap", "jev"), hop(standard, "standard", "default")]);
+        chosen.insert((Role::Main, "standard".to_string()), vec![hop(standard, "standard", "jev")]);
+        Gateway::build(Routes::choosing(by_role, chosen), Limits::for_tests(), store, Some(chooser))
+    }
+
+    fn of_a_run() -> Ctx {
+        Ctx { metrics: metrics(), run_id: Some(9), account_id: Some(3), observer: None }
+    }
+
+    /// Waits for a row a background task writes.
+    async fn choices_once_written(store: &Store) -> Vec<crate::store::ModelChoiceRow> {
+        for _ in 0..40 {
+            let rows = store.model_choices().unwrap();
+            if !rows.is_empty() {
+                return rows;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Vec::new()
+    }
+
+    #[tokio::test]
+    async fn a_run_goes_to_the_tier_jev_picked_and_is_asked_once() {
+        let (store, _dir) = store();
+        let jev = jev_picks("cheap", 0.9, Duration::ZERO).await;
+        let (cheap, standard) = (Scripted::new(&[]), Scripted::new(&[]));
+        let gateway = choosing(&target("cheap", cheap.clone()), &target("standard", standard.clone()), Chooser::for_tests(&jev.uri(), true), Some(store.clone()));
+        let model = gateway.model(Role::Main, of_a_run());
+
+        drained(&model).await;
+        drained(&model.clone()).await;
+
+        assert_eq!((cheap.times_asked(), standard.times_asked()), (2, 0));
+        assert_eq!(jev.received_requests().await.unwrap().len(), 1, "one question a run, not one a turn");
+        let call = &store.model_calls().unwrap()[0];
+        assert_eq!((call.tier.as_str(), call.picked.as_str()), ("cheap", "jev"));
+        let choices = store.model_choices().unwrap();
+        assert_eq!(choices.len(), 1);
+        let choice = &choices[0];
+        assert_eq!((choice.run_id, choice.account_id, choice.role.as_str(), choice.mode.as_str()), (Some(9), Some(3), "main", "on"));
+        assert_eq!((choice.default_tier.as_str(), choice.tier.as_deref(), choice.used, choice.reason.as_deref()), ("standard", Some("cheap"), true, None));
+        assert_eq!(choice.input_tokens, 400);
+    }
+
+    #[tokio::test]
+    async fn an_unsure_jev_and_a_slow_one_each_leave_the_run_on_its_own_tier_and_say_why() {
+        for (confidence, after, reason, tier) in [(0.4, Duration::ZERO, "unsure", Some("cheap")), (0.9, Duration::from_secs(2), "timeout", None)] {
+            let (store, _dir) = store();
+            let jev = jev_picks("cheap", confidence, after).await;
+            let (cheap, standard) = (Scripted::new(&[]), Scripted::new(&[]));
+            let gateway = choosing(&target("cheap", cheap.clone()), &target("standard", standard.clone()), Chooser::for_tests(&jev.uri(), true), Some(store.clone()));
+
+            let (text, error) = drained(&gateway.model(Role::Main, of_a_run())).await;
+
+            assert_eq!((text.as_str(), error), ("ok", None), "{reason}");
+            assert_eq!((cheap.times_asked(), standard.times_asked()), (0, 1), "{reason}");
+            assert_eq!(store.model_calls().unwrap()[0].picked, "default", "{reason}");
+            let choice = &store.model_choices().unwrap()[0];
+            assert_eq!((choice.used, choice.reason.as_deref(), choice.tier.as_deref()), (false, Some(reason), tier));
+        }
+    }
+
+    #[tokio::test]
+    async fn in_shadow_jev_is_asked_and_written_down_and_nothing_waits_for_it() {
+        let (store, _dir) = store();
+        // Slow enough that the run's answer is back first: the row is not
+        // there when the answer is, and turns up a moment later.
+        let jev = jev_picks("cheap", 0.9, Duration::from_millis(100)).await;
+        let (cheap, standard) = (Scripted::new(&[]), Scripted::new(&[]));
+        let gateway = choosing(&target("cheap", cheap.clone()), &target("standard", standard.clone()), Chooser::for_tests(&jev.uri(), false), Some(store.clone()));
+
+        let (text, _) = drained(&gateway.model(Role::Main, of_a_run())).await;
+
+        assert_eq!(text, "ok");
+        assert_eq!((cheap.times_asked(), standard.times_asked()), (0, 1), "shadow changes nothing");
+        assert!(store.model_choices().unwrap().is_empty(), "the answer was not waited for");
+        let choices = choices_once_written(&store).await;
+        let choice = &choices[0];
+        assert_eq!((choice.mode.as_str(), choice.tier.as_deref(), choice.used, choice.reason.as_deref()), ("shadow", Some("cheap"), false, Some("shadow")));
+    }
+
+    #[tokio::test]
+    async fn a_chosen_tier_that_fails_falls_to_the_roles_own() {
+        let jev = jev_picks("cheap", 0.9, Duration::ZERO).await;
+        let (cheap, standard) = (Scripted::new(&[Say::Fail(401)]), Scripted::new(&[]));
+        let gateway = choosing(&target("cheap", cheap.clone()), &target("standard", standard.clone()), Chooser::for_tests(&jev.uri(), true), None);
+
+        let (text, error) = drained(&gateway.model(Role::Main, of_a_run())).await;
+
+        assert_eq!((text.as_str(), error), ("ok", None));
+        assert_eq!((cheap.times_asked(), standard.times_asked()), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_side_call_and_a_role_with_no_choice_never_ask_jev() {
+        let jev = jev_picks("cheap", 0.9, Duration::ZERO).await;
+        let (cheap, standard) = (Scripted::new(&[]), Scripted::new(&[]));
+        let gateway = choosing(&target("cheap", cheap.clone()), &target("standard", standard.clone()), Chooser::for_tests(&jev.uri(), true), None);
+
+        gateway.model(Role::Title, Ctx::bare(metrics())).completion(request()).await.unwrap();
+        drained(&gateway.model(Role::WrapUp, of_a_run())).await;
+        drained(&gateway.model(Role::Flight, of_a_run())).await;
+
+        assert!(jev.received_requests().await.unwrap().is_empty());
+        assert_eq!(cheap.times_asked(), 0);
     }
 }

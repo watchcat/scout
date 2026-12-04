@@ -1,4 +1,3 @@
-#![allow(dead_code)] // until the gateway asks it
 //! Asks Jev, TypeSafe's decision model, which tier a run should go to.
 //!
 //! One question, one try, a short limit. Whatever goes wrong, the answer

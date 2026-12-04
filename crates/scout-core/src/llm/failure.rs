@@ -1,0 +1,90 @@
+//! What a provider's error means for the next move.
+
+use rig::completion::CompletionError;
+
+/// A failed try, read for what to do about it. Every fault moves the call
+/// on to the next target; these say what else it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fault {
+    /// The `error_kind` a row is written with.
+    pub kind: &'static str,
+    /// Worth the same target again, after a wait.
+    pub retry: bool,
+    /// One failure towards the target's breaker.
+    pub counts: bool,
+    /// Opens the breaker at once.
+    pub opens: bool,
+}
+
+/// No first chunk, or no whole answer, inside the limit.
+pub const SLOW: Fault = Fault { kind: "first_byte", retry: false, counts: true, opens: false };
+/// The stream ended in an error after it had begun.
+pub const MID_STREAM: Fault = Fault { kind: "stream", retry: false, counts: true, opens: false };
+
+pub fn of(error: &CompletionError) -> Fault {
+    let fault = |kind, retry, counts, opens| Fault { kind, retry, counts, opens };
+    match status_of(error) {
+        Some(429) => fault("429", true, true, false),
+        Some(500..=599) => fault("5xx", true, true, false),
+        Some(401 | 403) => fault("auth", false, false, true),
+        Some(_) => fault("bad_request", false, false, false),
+        None => match error {
+            // No status: the request never got an answer. A refused or
+            // dropped connection is the provider's, and may not last.
+            CompletionError::HttpError(_) => fault("connect", true, true, false),
+            CompletionError::JsonError(_) | CompletionError::ResponseError(_) => fault("bad_response", false, true, false),
+            CompletionError::UrlError(_) | CompletionError::RequestError(_) => fault("bad_request", false, false, false),
+            _ => fault("provider", false, true, false),
+        },
+    }
+}
+
+fn status_of(error: &CompletionError) -> Option<u16> {
+    use rig::http_client::Error as Http;
+    match error {
+        CompletionError::HttpError(Http::InvalidStatusCode(status)) => Some(status.as_u16()),
+        CompletionError::HttpError(Http::InvalidStatusCodeWithMessage(status, _)) => Some(status.as_u16()),
+        CompletionError::ProviderResponse(response) => response.status.map(|s| s.as_u16()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rig::completion::CompletionError;
+
+    fn status(code: u16) -> CompletionError {
+        CompletionError::from_http_response(reqwest::StatusCode::from_u16(code).unwrap(), "no")
+    }
+
+    #[test]
+    fn a_rate_limit_and_a_server_error_are_worth_another_try() {
+        for (code, kind) in [(429, "429"), (500, "5xx"), (503, "5xx")] {
+            let fault = of(&status(code));
+            assert_eq!((fault.kind, fault.retry, fault.counts, fault.opens), (kind, true, true, false), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_refused_key_opens_the_breaker_and_is_not_tried_again() {
+        for code in [401, 403] {
+            let fault = of(&status(code));
+            assert_eq!((fault.kind, fault.retry, fault.opens), ("auth", false, true), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_bad_request_is_ours_and_does_not_count_against_the_target() {
+        let fault = of(&status(400));
+        assert_eq!((fault.kind, fault.retry, fault.counts, fault.opens), ("bad_request", false, false, false));
+    }
+
+    #[test]
+    fn an_answer_that_would_not_parse_counts_but_is_not_repeated() {
+        let fault = of(&CompletionError::ResponseError("not json".into()));
+        assert_eq!((fault.kind, fault.retry, fault.counts), ("bad_response", false, true));
+        let fault = of(&CompletionError::ProviderError("overloaded".into()));
+        assert_eq!((fault.kind, fault.retry, fault.counts), ("provider", false, true));
+    }
+}

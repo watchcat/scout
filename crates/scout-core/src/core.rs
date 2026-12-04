@@ -134,7 +134,13 @@ impl Core {
         if let Some(s) = &cfg.side_llm {
             tracing::info!(model = %s.model, base_url = %s.base_url, "the side calls go to a second model");
         }
-        let gateway = crate::llm::Gateway::new(crate::llm::Routes::legacy(&cfg)?, crate::llm::Limits::default(), Some(store.clone()));
+        let gateway = match &cfg.llm {
+            Some(layout) => {
+                tracing::info!(targets = layout.targets.len(), tiers = layout.tiers.len(), "model routes come from LLM_CONFIG");
+                crate::llm::Gateway::new(crate::llm::Routes::from_layout(layout)?, layout.limits, Some(store.clone()))
+            }
+            None => crate::llm::Gateway::new(crate::llm::Routes::legacy(&cfg)?, crate::llm::Limits::default(), Some(store.clone())),
+        };
         let ebay = cfg.ebay_credentials.clone().map(|(id, secret)| {
             crate::tools::ebay::EbayClient::new(
                 http.clone(),
@@ -596,6 +602,11 @@ impl Core {
                 Ok(n) => tracing::info!(pruned = n, "outbox rows long sent or given up on dropped"),
                 Err(e) => tracing::warn!(error = %e, "could not prune the outbox"),
             }
+            match self.prune_model_calls().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(pruned = n, "model call rows past ninety days dropped"),
+                Err(e) => tracing::warn!(error = %e, "could not prune the model calls"),
+            }
 
             // A draft made to hold a booking that then went somewhere else
             // belongs to no conversation, so the thread expiry above can
@@ -745,6 +756,15 @@ impl Core {
     async fn prune_request_log(&self) -> anyhow::Result<usize> {
         let store = self.store();
         blocking(move || store.prune_request_log(Self::REQUEST_LOG_KEEP_DAYS)).await
+    }
+
+    /// How long a model call's row is kept: the longest window `/stat`
+    /// is asked for.
+    const MODEL_CALLS_KEEP_DAYS: i64 = 90;
+
+    async fn prune_model_calls(&self) -> anyhow::Result<usize> {
+        let store = self.store();
+        blocking(move || store.prune_model_calls(Self::MODEL_CALLS_KEEP_DAYS)).await
     }
 
     /// How long a sent outbox row is kept. Months rather than days, because

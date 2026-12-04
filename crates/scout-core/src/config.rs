@@ -36,6 +36,10 @@ pub struct Config {
     /// and another provider is three. `None` sends the side calls where
     /// everything else goes.
     pub side_llm: Option<SideLlm>,
+    /// `LLM_CONFIG`: a file of targets, tiers and roles, read and its keys
+    /// looked up. Unset, the routes are the ones the variables above
+    /// describe. Not `pub`: it holds keys, and no channel needs it.
+    pub(crate) llm: Option<crate::llm::Layout>,
     pub kagi_api_key: String,
     /// Perplexity Search API key; without it search runs on Kagi alone.
     pub perplexity_api_key: Option<String>,
@@ -243,6 +247,11 @@ impl Config {
 
         let Models { llm_api_key, llm_base_url, llm_model, side_llm } = Models::from_lookup(&get)?;
 
+        let llm = match non_empty("LLM_CONFIG") {
+            Some(path) => Some(crate::llm::Layout::read(&path, &get)?),
+            None => None,
+        };
+
         Ok(Self {
             telegram_bot_token: required("TELEGRAM_BOT_TOKEN")?,
             allowed_user_ids,
@@ -252,6 +261,7 @@ impl Config {
             llm_base_url,
             llm_model,
             side_llm,
+            llm,
             kagi_api_key: required("KAGI_API_KEY")?,
             perplexity_api_key: non_empty("PERPLEXITY_API_KEY"),
             db_path: get("SCOUT_DB_PATH").unwrap_or_else(|| "scout.duckdb".to_string()),

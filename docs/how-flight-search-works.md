@@ -981,7 +981,7 @@ allowance = 4                       a question and a couple of follow-ups
   kind, and each provider's retries and failures:
   `scout_runs_total`, `scout_tool_calls_total`, `scout_model_tokens_total`,
   `scout_provider_retries_total`, `scout_provider_errors_total`. The side
-  calls' tokens are in `scout_side_call_tokens_total`.
+  calls' tokens are in `scout_model_call_tokens_total`.
 - **`/debug on`**, for an admin on the web, puts a Trace button under each
   reply: every tool call with its arguments, duration and result, with the
   desk's calls nested under `ask_flights`.

@@ -22,12 +22,17 @@ provider's, so a cheaper model at MiniMax is one variable and OpenAI is
 three. The main agent, the flight desk and the wrap-up stay where they
 are. Every side call is counted on `/metrics` by call and model:
 
-- `scout_side_calls_total{call, model, outcome}` — `ok`, `empty` (the
-  model answered with reasoning and nothing else), `failed`, `timeout`;
-- `scout_side_call_tokens_total{call, model, kind}` — `input`, `cached`,
-  `output`, and `reasoning` on its own, which is the number the card is
-  worried about;
-- `scout_side_call_ms_total{call, model}` — divide by the calls for a mean.
+- `scout_model_calls_total{role, provider, model, outcome}` — `ok`, `empty`
+  (the model answered with reasoning and nothing else), `failed`,
+  `timeout`; a side call's `role` is its name;
+- `scout_model_call_tokens_total{role, provider, model, kind}` — `input`,
+  `cached`, `output`, and `reasoning` on its own, which is the number the
+  card is worried about;
+- `scout_model_call_ms_total{role, provider, model}` — divide by the calls
+  for a mean.
+
+Since 2026-12 every call also has a row in `model_calls`, which a restart
+does not empty.
 
 ## How to run it
 
@@ -43,7 +48,7 @@ are. Every side call is counted on `/metrics` by call and model:
 2. `scripts/deploy-k3s.sh` — the secret is rebuilt from `.env`. The pod
    log says `the side calls go to a second model` on start.
 
-3. After a week, `scripts/metrics.sh scout_side_call`. The counts restart
+3. After a week, `scripts/metrics.sh scout_model_call`. The counts restart
    with the pod, so read them before the next deploy, or from a scrape.
 
 ## What to compare

@@ -4,10 +4,6 @@
 //! caller's role, and writes down each one it tried. Nothing outside this
 //! module knows which provider answered.
 
-// Retry, the breaker and the file use what is unused so far. Task 15
-// removes this line, and what is still unused then is deleted.
-#![allow(dead_code)]
-
 mod backend;
 mod breaker;
 mod config;

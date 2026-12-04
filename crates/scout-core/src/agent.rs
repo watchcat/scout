@@ -902,6 +902,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn with_a_config_file_a_failing_provider_costs_a_title_nothing() {
+        use wiremock::matchers::{method, path};
+        let down = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("POST")).and(path("/chat/completions"))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .mount(&down).await;
+        let up = wiremock::MockServer::start().await;
+        model_saying(&up, "Cheapest beans").await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("llm.toml");
+        std::fs::write(&file, format!(r#"
+[[target]]
+name = "first"
+base_url = "{}"
+key_env = "MINIMAX_API_KEY"
+model = "first-model"
+can = ["tools", "images"]
+
+[[target]]
+name = "second"
+base_url = "{}"
+key_env = "MINIMAX_API_KEY"
+model = "second-model"
+can = ["tools", "images"]
+price = {{ input = 1.0, output = 2.0 }}
+
+[tier]
+standard = ["first", "second"]
+
+[role.main]
+default = "standard"
+"#, down.uri(), up.uri())).unwrap();
+        let cfg = crate::config::Config::for_test_with(dir.path().join("f.duckdb").to_str().unwrap(), "LLM_CONFIG", file.to_str().unwrap());
+        let mut core = crate::core::Core::start(cfg, None).unwrap();
+        let metrics: &'static crate::metrics::Metrics = Box::leak(Box::default());
+        core.deps.metrics = metrics;
+
+        let title = title_for(&core.deps, "me: cheapest beans?").await.unwrap();
+
+        assert_eq!(title, "Cheapest beans");
+        assert_eq!(down.received_requests().await.unwrap().len(), 3, "the first try and two more");
+        assert_eq!(up.received_requests().await.unwrap().len(), 1);
+        let rows = core.store().model_calls().unwrap();
+        assert_eq!(rows.iter().map(|r| (r.model.as_str(), r.outcome.as_str())).collect::<Vec<_>>(), vec![("first-model", "failed"), ("second-model", "ok")]);
+        // 7 in (2 of them cached, at no cached price) and 3 out, per million.
+        assert!((rows[1].cost_usd - (5.0 * 1.0 + 3.0 * 2.0) / 1_000_000.0).abs() < 1e-12, "{}", rows[1].cost_usd);
+        assert!(metrics.render().contains("scout_model_failovers_total{role=\"title\",from=\"first\",to=\"second\"} 1\n"));
+    }
+
+    #[tokio::test]
     async fn a_side_call_needs_only_the_side_model_and_is_counted_under_its_own_name() {
         // A tool owns its fields and cannot hold the deps `side_call`
         // borrows. The delivery desk holds the side model and the metrics,

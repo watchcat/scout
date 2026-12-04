@@ -7,3 +7,6 @@
 /.mcp.json
 /.superpowers
 /.claude
+
+# The routes file an operator fills in; the example beside it is the tracked one.
+deploy/llm.toml

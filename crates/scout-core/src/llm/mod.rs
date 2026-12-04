@@ -6,6 +6,7 @@
 
 mod backend;
 mod breaker;
+mod chooser;
 mod config;
 mod failure;
 mod gateway;

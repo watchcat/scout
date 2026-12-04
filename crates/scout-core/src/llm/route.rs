@@ -215,7 +215,8 @@ impl Routes {
             if spec.choose_from.is_empty() {
                 continue;
             }
-            if spec.choose_from.len() < 2 {
+            let distinct: std::collections::BTreeSet<&String> = spec.choose_from.iter().collect();
+            if distinct.len() < 2 {
                 bail!("role {} may be chosen one tier; a choice takes two or more", role.as_str());
             }
             for tier in &spec.choose_from {
@@ -225,6 +226,14 @@ impl Routes {
                 let mut way: Vec<(&String, &'static str)> = vec![(tier, "jev")];
                 way.extend(usual.iter().copied());
                 chosen.insert((role, tier.clone()), through(role, &way)?);
+            }
+        }
+        if let Some(chooser) = &layout.chooser {
+            if chosen.is_empty() {
+                bail!("the file has a [chooser] and no role has a choose_from: nothing would ever be asked");
+            }
+            if let Some(unknown) = chooser.describe.keys().find(|tier| !layout.tiers.contains_key(*tier)) {
+                bail!("[chooser.describe] describes {unknown}, which is no tier");
             }
         }
         Ok(Self::choosing(by_role, chosen))

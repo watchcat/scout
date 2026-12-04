@@ -80,7 +80,7 @@ impl Chooser {
     }
 
     /// A chooser at `base_url` that knows `cheap` and `standard`, wants
-    /// 0.6, and waits 150 ms.
+    /// 0.6, and waits half a second.
     #[cfg(test)]
     pub fn for_tests(base_url: &str, live: bool) -> Arc<Self> {
         Self::new(&ChooserSpec {
@@ -89,7 +89,7 @@ impl Chooser {
             api_key: "jk".to_string(),
             model: "jev-latest".to_string(),
             confidence: 0.6,
-            timeout: Duration::from_millis(150),
+            timeout: Duration::from_millis(500),
             price_input: 0.042,
             describe: [("cheap", "A short or simple request."), ("standard", "Several tool calls, a comparison or a plan.")]
                 .into_iter()
@@ -157,9 +157,13 @@ fn instructions(role: Role) -> &'static str {
     }
 }
 
-/// What the chooser is shown of a request: who is asking, the last thing
-/// the user said, and a little of what came before. Never the preamble —
+/// What the chooser is shown of a request: who is asking, the prompt the
+/// run was given, and a little of what came before. Never the preamble —
 /// the profile is in it — and never a tool's result.
+///
+/// The prompt is not always the person's own words: a channel may have
+/// put a note of Scout's around them, and the flight desk's is the brief
+/// the main model wrote, which can repeat what it knows of the person.
 pub fn state_of(role: Role, request: &CompletionRequest) -> serde_json::Value {
     use rig::completion::message::{AssistantContent, Message, UserContent};
     let mut said: Vec<(&'static str, String)> = Vec::new();

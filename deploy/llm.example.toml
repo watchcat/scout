@@ -50,8 +50,11 @@ fallback = "standard"
 
 # Optional: a chooser. Jev, TypeSafe's decision model, is asked once per
 # run which tier main should go to, and once per call of the flight desk.
-# What it is sent leaves this server: the user's message and up to four
-# earlier turns, each cut short. Never the profile, never a tool's result.
+# What it is sent leaves this server: the prompt the run was given — the
+# user's message, with any note Scout's channel put around it — and up to
+# four earlier turns, each cut short. For the flight desk it is the brief
+# the main model wrote, which can repeat what the profile says. Never the
+# system prompt, never a tool's result.
 #
 #   mode = "shadow"  asks and writes the answer down; the run goes where
 #                    it always did. Start here, and read

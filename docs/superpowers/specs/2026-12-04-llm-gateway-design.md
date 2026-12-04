@@ -438,6 +438,19 @@ code does. The plan is
 - **A chosen tier falls to the role's default tier, then its fallback.**
 - **Tiers are described in the file**, under `[chooser.describe]`.
 - **Shadow is never waited for.**
-- **What is sent**: the last user message, to 4,000 characters, and the
-  four turns before it, to 400 each. Not the preamble, not tool results.
+- **What is sent**: the run's prompt, to 4,000 characters, and the four
+  turns before it, to 400 each. Not the preamble, not tool results. The
+  prompt is the person's message with whatever note a channel put around
+  it; the flight desk's is the main model's brief, which can repeat what
+  the profile says. So "never the profile" is true of the preamble only.
+- **The flight desk is asked per brief.** Its agent lives for the whole
+  main run; a request of its with no answer in it yet is a new call of
+  the desk, a new question, and is not held to the last call's target.
+- **A run that was chosen a tier sends no reasoning from its history**:
+  the thread's last run may have been chosen another target.
+- **The row is written behind the run**, and the shadow task holds no
+  part of the run's trace.
+- **Refused at start-up**: a chooser with no `choose_from` anywhere, the
+  same tier twice, a sentence about no tier, a limit over 5 s, an
+  address that is not https.
 - **Left for later**: the `/stat` line for Jev.

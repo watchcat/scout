@@ -186,6 +186,16 @@ impl Layout {
                         if timeout.is_zero() {
                             bail!("[chooser] timeout_ms = 0 would fail every question at once");
                         }
+                        if timeout > Duration::from_secs(5) {
+                            bail!("[chooser] timeout_ms is more than 5000: a run waits this long before its first model call");
+                        }
+                        if !base_url.starts_with("https://") {
+                            bail!("[chooser] base_url {base_url:?} is not https; the key goes with every question");
+                        }
+                        let price_input = c.price_input.unwrap_or(0.042);
+                        if !price_input.is_finite() || price_input < 0.0 {
+                            bail!("[chooser] price_input = {price_input}; it is a price, zero or more");
+                        }
                         Some(ChooserSpec {
                             live,
                             base_url,
@@ -193,7 +203,7 @@ impl Layout {
                             model: c.model.unwrap_or_else(|| "jev-latest".to_string()),
                             confidence,
                             timeout,
-                            price_input: c.price_input.unwrap_or(0.042),
+                            price_input,
                             describe: c.describe,
                         })
                     }
@@ -368,6 +378,9 @@ choose_from = ["cheap", "standard"]
         assert!(broken("confidence = 0.7", "confidence = 1.7").contains("confidence"));
         assert!(broken("confidence = 0.7", "confidence = 0.7\ntimeout_ms = 0").contains("timeout_ms"));
         assert!(broken("confidence = 0.7", "confidence = 0.7\nbase_url = \"typesafe\"").contains("base_url"));
+        assert!(broken("confidence = 0.7", "confidence = 0.7\ntimeout_ms = 60000").contains("timeout_ms"));
+        assert!(broken("confidence = 0.7", "confidence = 0.7\nbase_url = \"http://jev.example\"").contains("https"));
+        assert!(broken("confidence = 0.7", "confidence = 0.7\nprice_input = -1.0").contains("price_input"));
         assert!(broken("mode = \"shadow\"", "mode = \"on\"").is_empty(), "on is a mode");
     }
 
@@ -401,6 +414,9 @@ choose_from = ["cheap", "standard"]
 
         assert!(broken("choose_from = [\"cheap\", \"standard\"]", "choose_from = [\"cheap\", \"strong\"]").contains("strong"));
         assert!(broken("choose_from = [\"cheap\", \"standard\"]", "choose_from = [\"cheap\"]").contains("two"));
+        assert!(broken("choose_from = [\"cheap\", \"standard\"]", "choose_from = [\"cheap\", \"cheap\"]").contains("two"), "the same tier twice is one tier");
+        assert!(broken("choose_from = [\"cheap\", \"standard\"]\n", "").contains("choose_from"), "a chooser with nothing to choose is a mistake");
+        assert!(broken("cheap = \"A short or simple request.\"", "cheap = \"A short or simple request.\"\nstrong = \"Hard.\"").contains("strong"), "a sentence about no tier");
         assert!(broken("cheap = \"A short or simple request.\"\n", "").contains("cheap"), "a tier the chooser may pick must be described");
         assert!(
             broken("[role.title]\ndefault = \"cheap\"", "[role.title]\ndefault = \"cheap\"\nchoose_from = [\"cheap\", \"standard\"]").contains("title"),

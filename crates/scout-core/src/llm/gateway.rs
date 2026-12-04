@@ -72,7 +72,7 @@ impl Gateway {
             deadline: None,
             stuck: Arc::new(std::sync::Mutex::new(None)),
             moved: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            chosen: Arc::new(tokio::sync::OnceCell::new()),
+            chosen: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 
@@ -97,9 +97,9 @@ pub struct GatewayModel {
     /// Whether this run has changed target since it began. From then on
     /// its history holds another target's reasoning, on every turn.
     moved: Arc<std::sync::atomic::AtomicBool>,
-    /// The tier this run was chosen, asked for once and shared by every
-    /// clone: `None` inside is "the role's own".
-    chosen: Arc<tokio::sync::OnceCell<Option<String>>>,
+    /// The tier this run was chosen, once it has been asked for, shared
+    /// by every clone: the inner `None` is "the role's own".
+    chosen: Arc<tokio::sync::Mutex<Option<Option<String>>>>,
 }
 
 impl GatewayModel {
@@ -147,8 +147,29 @@ impl GatewayModel {
     /// The tier this run goes to, when a chooser said so. Asked on the
     /// run's first call, with that call's request, and kept: a run is one
     /// question, and its later turns stay where the first went.
+    ///
+    /// The flight desk's agent lives as long as the main run and is called
+    /// more than once in it. A request of its with no answer in it yet
+    /// begins another call of the desk, which is another question — and
+    /// nothing the last call stuck to holds for it.
     async fn tier(&self, request: &CompletionRequest) -> Option<String> {
-        self.chosen.get_or_init(|| self.choose(request)).await.clone()
+        self.gateway.chooser.as_ref()?;
+        let mut chosen = self.chosen.lock().await;
+        let again = chosen.is_some() && self.role == Role::Flight && begins(request) && !self.gateway.routes.choices(self.role).is_empty();
+        if again {
+            *self.stuck.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.moved.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        if chosen.is_none() || again {
+            let tier = self.choose(request).await;
+            if tier.is_some() {
+                // The thread's history may hold the reasoning of whichever
+                // target an earlier run was chosen; it is not this one's.
+                self.moved.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            *chosen = Some(tier);
+        }
+        chosen.clone().flatten()
     }
 
     async fn choose(&self, request: &CompletionRequest) -> Option<String> {
@@ -160,21 +181,25 @@ impl GatewayModel {
         let state = chooser::state_of(self.role, request);
         if chooser.live {
             let asked = chooser.ask(self.role, &options, state).await;
-            return self.chose(&asked, true).await;
+            return self.chose(&asked, true);
         }
         // Shadow: the question is put and its answer written down, and
-        // nothing waits for either.
-        let this = self.clone();
+        // nothing waits for either. The task takes no part of the run's
+        // trace with it: a run's event channel closes when the run ends,
+        // and nothing may hold it open past that.
+        let mut this = self.clone();
+        this.ctx.observer = None;
         tokio::spawn(async move {
             let asked = chooser.ask(this.role, &options, state).await;
-            this.chose(&asked, false).await;
+            this.chose(&asked, false);
         });
         None
     }
 
     /// Writes down what the chooser said, and returns the tier to use
-    /// when it is to be used.
-    async fn chose(&self, asked: &chooser::Asked, live: bool) -> Option<String> {
+    /// when it is to be used. The row is written behind the run's back:
+    /// the database may be busy, and the answer must not wait for it.
+    fn chose(&self, asked: &chooser::Asked, live: bool) -> Option<String> {
         let used = live && asked.reason.is_none();
         let reason = asked.reason.or((!live).then_some("shadow"));
         self.ctx.metrics.model_choice(self.role.as_str(), asked.tier.as_deref().unwrap_or("none"), if used { "used" } else { reason.unwrap_or("shadow") });
@@ -195,9 +220,11 @@ impl GatewayModel {
                 input_tokens: i64::try_from(asked.input_tokens).unwrap_or(i64::MAX),
                 cost_usd: asked.cost_usd,
             };
-            if let Err(e) = crate::core::blocking(move || store.record_model_choice(&row)).await {
-                tracing::warn!(error = %e, "could not record a model choice");
-            }
+            tokio::spawn(async move {
+                if let Err(e) = crate::core::blocking(move || store.record_model_choice(&row)).await {
+                    tracing::warn!(error = %e, "could not record a model choice");
+                }
+            });
         }
         if !used {
             return None;
@@ -337,6 +364,12 @@ impl GatewayModel {
         tracing::error!(role = self.role.as_str(), "every model target for this role failed or is shut");
         last.unwrap_or_else(|| CompletionError::ProviderError(format!("no model target is available for {}", self.role.as_str())))
     }
+}
+
+/// Whether a request begins a conversation: nothing in it has been
+/// answered yet.
+fn begins(request: &CompletionRequest) -> bool {
+    !request.chat_history.iter().any(|message| matches!(message, rig::completion::message::Message::Assistant { .. }))
 }
 
 /// Whether an answer said nothing once its thinking is taken out, and
@@ -1021,14 +1054,16 @@ mod tests {
         server
     }
 
-    /// Every role goes to `standard`; main may be chosen `cheap`, which
+    /// Every role goes to `standard`; main and flight may be chosen `cheap`, which
     /// is `cheap` and then `standard`.
     fn choosing(cheap: &Arc<Target>, standard: &Arc<Target>, chooser: Arc<Chooser>, store: Option<Store>) -> Arc<Gateway> {
         let hop = |target: &Arc<Target>, tier: &str, picked| Hop { target: target.clone(), tier: tier.to_string(), picked };
         let by_role: HashMap<Role, Vec<Hop>> = Role::ALL.into_iter().map(|role| (role, vec![hop(standard, "standard", "default")])).collect();
         let mut chosen = HashMap::new();
-        chosen.insert((Role::Main, "cheap".to_string()), vec![hop(cheap, "cheap", "jev"), hop(standard, "standard", "default")]);
-        chosen.insert((Role::Main, "standard".to_string()), vec![hop(standard, "standard", "jev")]);
+        for role in [Role::Main, Role::Flight] {
+            chosen.insert((role, "cheap".to_string()), vec![hop(cheap, "cheap", "jev"), hop(standard, "standard", "default")]);
+            chosen.insert((role, "standard".to_string()), vec![hop(standard, "standard", "jev")]);
+        }
         Gateway::build(Routes::choosing(by_role, chosen), Limits::for_tests(), store, Some(chooser))
     }
 
@@ -1063,7 +1098,7 @@ mod tests {
         assert_eq!(jev.received_requests().await.unwrap().len(), 1, "one question a run, not one a turn");
         let call = &store.model_calls().unwrap()[0];
         assert_eq!((call.tier.as_str(), call.picked.as_str()), ("cheap", "jev"));
-        let choices = store.model_choices().unwrap();
+        let choices = choices_once_written(&store).await;
         assert_eq!(choices.len(), 1);
         let choice = &choices[0];
         assert_eq!((choice.run_id, choice.account_id, choice.role.as_str(), choice.mode.as_str()), (Some(9), Some(3), "main", "on"));
@@ -1084,7 +1119,8 @@ mod tests {
             assert_eq!((text.as_str(), error), ("ok", None), "{reason}");
             assert_eq!((cheap.times_asked(), standard.times_asked()), (0, 1), "{reason}");
             assert_eq!(store.model_calls().unwrap()[0].picked, "default", "{reason}");
-            let choice = &store.model_choices().unwrap()[0];
+            let choices = choices_once_written(&store).await;
+            let choice = &choices[0];
             assert_eq!((choice.used, choice.reason.as_deref(), choice.tier.as_deref()), (false, Some(reason), tier));
         }
     }
@@ -1094,15 +1130,16 @@ mod tests {
         let (store, _dir) = store();
         // Slow enough that the run's answer is back first: the row is not
         // there when the answer is, and turns up a moment later.
-        let jev = jev_picks("cheap", 0.9, Duration::from_millis(100)).await;
+        let jev = jev_picks("cheap", 0.9, Duration::from_millis(400)).await;
         let (cheap, standard) = (Scripted::new(&[]), Scripted::new(&[]));
         let gateway = choosing(&target("cheap", cheap.clone()), &target("standard", standard.clone()), Chooser::for_tests(&jev.uri(), false), Some(store.clone()));
 
+        let started = std::time::Instant::now();
         let (text, _) = drained(&gateway.model(Role::Main, of_a_run())).await;
+        assert!(started.elapsed() < Duration::from_millis(300), "the answer did not wait for Jev's");
 
         assert_eq!(text, "ok");
         assert_eq!((cheap.times_asked(), standard.times_asked()), (0, 1), "shadow changes nothing");
-        assert!(store.model_choices().unwrap().is_empty(), "the answer was not waited for");
         let choices = choices_once_written(&store).await;
         let choice = &choices[0];
         assert_eq!((choice.mode.as_str(), choice.tier.as_deref(), choice.used, choice.reason.as_deref()), ("shadow", Some("cheap"), false, Some("shadow")));
@@ -1121,6 +1158,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_flight_desk_is_asked_again_for_each_brief_and_not_for_a_turn_inside_one() {
+        use rig::completion::message::Message;
+        let jev = jev_picks("cheap", 0.9, Duration::ZERO).await;
+        let (cheap, standard) = (Scripted::new(&[]), Scripted::new(&[]));
+        let gateway = choosing(&target("cheap", cheap.clone()), &target("standard", standard.clone()), Chooser::for_tests(&jev.uri(), true), None);
+        // One model for the whole run, as `ask_flights` builds it.
+        let desk = gateway.model(Role::Flight, of_a_run());
+
+        drained(&desk).await;
+        assert_eq!(jev.received_requests().await.unwrap().len(), 1, "the first brief");
+
+        // A later turn of the same call: the brief has been answered.
+        let mut later = request();
+        later.chat_history = OneOrMany::many(vec![Message::user("the brief"), Message::assistant("searching"), Message::user("what the tool said")]).unwrap();
+        let mut answer = desk.stream(later).await.unwrap();
+        while answer.next().await.is_some() {}
+        assert_eq!(jev.received_requests().await.unwrap().len(), 1, "a turn inside a call is not a question");
+
+        drained(&desk).await;
+        assert_eq!(jev.received_requests().await.unwrap().len(), 2, "a second brief is");
+        assert_eq!((cheap.times_asked(), standard.times_asked()), (3, 0));
+    }
+
+    #[tokio::test]
     async fn a_side_call_and_a_role_with_no_choice_never_ask_jev() {
         let jev = jev_picks("cheap", 0.9, Duration::ZERO).await;
         let (cheap, standard) = (Scripted::new(&[]), Scripted::new(&[]));
@@ -1128,7 +1189,6 @@ mod tests {
 
         gateway.model(Role::Title, Ctx::bare(metrics())).completion(request()).await.unwrap();
         drained(&gateway.model(Role::WrapUp, of_a_run())).await;
-        drained(&gateway.model(Role::Flight, of_a_run())).await;
 
         assert!(jev.received_requests().await.unwrap().is_empty());
         assert_eq!(cheap.times_asked(), 0);

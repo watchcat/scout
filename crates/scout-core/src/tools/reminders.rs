@@ -158,7 +158,7 @@ impl Tool for CancelReminderTool {
     const NAME: &'static str = "cancel_reminder";
     type Error = StoreToolError;
     type Args = CancelReminderArgs;
-    type Output = String;
+    type Output = super::Said;
 
     fn description(&self) -> String {
         "Cancel one of the user's reminders by id (see list_reminders).".to_string()
@@ -179,11 +179,7 @@ impl Tool for CancelReminderTool {
             .await
             .map_err(internal)?
             .map_err(internal)?;
-        Ok(if cancelled {
-            "reminder cancelled".to_string()
-        } else {
-            "no active reminder with that id".to_string()
-        })
+        Ok(super::Said::new(if cancelled { "reminder cancelled" } else { "no active reminder with that id" }))
     }
 }
 
@@ -244,7 +240,7 @@ mod tests {
         assert_eq!(list.call(NoArgs {}).await.unwrap().len(), 1);
 
         let cancel = CancelReminderTool { store, account_id: 1 };
-        assert_eq!(cancel.call(CancelReminderArgs { id: r.id }).await.unwrap(), "reminder cancelled");
+        assert_eq!(cancel.call(CancelReminderArgs { id: r.id }).await.unwrap().say, "reminder cancelled");
     }
 
     #[tokio::test]

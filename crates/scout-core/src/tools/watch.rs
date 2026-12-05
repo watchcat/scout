@@ -208,7 +208,7 @@ impl Tool for StopWatchTool {
     const NAME: &'static str = "stop_watch";
     type Error = StoreToolError;
     type Args = StopWatchArgs;
-    type Output = String;
+    type Output = super::Said;
 
     fn description(&self) -> String {
         "Stop one of the user's price watches by id (see list_watches). Nothing more is sent about \
@@ -231,13 +231,13 @@ impl Tool for StopWatchTool {
             .await
             .map_err(internal)?
             .map_err(internal)?;
-        Ok(match stopped {
+        Ok(super::Said::new(match stopped {
             Some(watch) => {
                 self.metrics.watch_ended(watch::STOPPED);
                 watch::say_stopped(&watch)
             }
             None => "no running price watch with that id; list_watches shows the ones there are".to_string(),
-        })
+        }))
     }
 }
 
@@ -328,9 +328,9 @@ mod tests {
         assert!(handed[0].get("note").is_none(), "nothing to remark on: {handed}");
 
         let stop = StopWatchTool { store: store.clone(), account_id: 1, metrics: counters() };
-        assert_eq!(stop.call(StopWatchArgs { id: listed[0].id }).await.unwrap(), "Stopped watching Widget at 127.0.0.1.");
+        assert_eq!(stop.call(StopWatchArgs { id: listed[0].id }).await.unwrap().say, "Stopped watching Widget at 127.0.0.1.");
         assert!(list.call(NoArgs {}).await.unwrap().is_empty());
-        let again = stop.call(StopWatchArgs { id: listed[0].id }).await.unwrap();
+        let again = stop.call(StopWatchArgs { id: listed[0].id }).await.unwrap().say;
         assert!(again.starts_with("no running price watch with that id"), "got: {again}");
     }
 
@@ -341,7 +341,7 @@ mod tests {
         let mine = watching(&store, &shop, 1, ReplyTo::telegram(99)).call(under(&shop, "widget", 300.0)).await.unwrap();
         assert!(ListWatchesTool { store: store.clone(), account_id: 2 }.call(NoArgs {}).await.unwrap().is_empty());
         let theirs = StopWatchTool { store: store.clone(), account_id: 2, metrics: counters() };
-        let said = theirs.call(StopWatchArgs { id: mine.id.unwrap() }).await.unwrap();
+        let said = theirs.call(StopWatchArgs { id: mine.id.unwrap() }).await.unwrap().say;
         assert!(said.starts_with("no running price watch with that id"), "got: {said}");
         assert_eq!(ListWatchesTool { store, account_id: 1 }.call(NoArgs {}).await.unwrap().len(), 1);
     }

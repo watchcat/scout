@@ -30,7 +30,7 @@ impl Tool for RememberFactTool {
     const NAME: &'static str = "remember_fact";
     type Error = StoreToolError;
     type Args = RememberFactArgs;
-    type Output = String;
+    type Output = super::Said;
 
     fn description(&self) -> String {
         "Save a durable fact about the user to their long-term profile \
@@ -71,7 +71,7 @@ impl Tool for RememberFactTool {
                 .map_err(internal)?
                 .map_err(internal)?;
         }
-        Ok(format!("saved: {key} = {value}"))
+        Ok(super::Said::new(format!("saved: {key} = {value}")))
     }
 }
 
@@ -89,7 +89,7 @@ impl Tool for ForgetFactTool {
     const NAME: &'static str = "forget_fact";
     type Error = StoreToolError;
     type Args = ForgetFactArgs;
-    type Output = String;
+    type Output = super::Said;
 
     fn description(&self) -> String {
         "Remove a fact from the user's long-term profile by key. Use when the \
@@ -118,11 +118,11 @@ impl Tool for ForgetFactTool {
                 .map_err(internal)?
                 .map_err(internal)?
         };
-        Ok(if removed {
+        Ok(super::Said::new(if removed {
             format!("forgotten: {key}")
         } else {
             format!("no stored fact named {key}")
-        })
+        }))
     }
 }
 
@@ -152,7 +152,7 @@ mod tests {
             .call(RememberFactArgs { key: "Delivery Country".into(), value: " NL ".into() })
             .await
             .unwrap();
-        assert_eq!(out, "saved: delivery_country = NL");
+        assert_eq!(out.say, "saved: delivery_country = NL");
         assert_eq!(
             store.list_facts(7).unwrap(),
             vec![("delivery_country".to_string(), "NL".to_string())]
@@ -160,12 +160,12 @@ mod tests {
 
         let forget = ForgetFactTool { store: store.clone(), account_id: 7 };
         assert_eq!(
-            forget.call(ForgetFactArgs { key: "delivery country".into() }).await.unwrap(),
+            forget.call(ForgetFactArgs { key: "delivery country".into() }).await.unwrap().say,
             "forgotten: delivery_country"
         );
         assert!(store.list_facts(7).unwrap().is_empty());
         assert_eq!(
-            forget.call(ForgetFactArgs { key: "delivery_country".into() }).await.unwrap(),
+            forget.call(ForgetFactArgs { key: "delivery_country".into() }).await.unwrap().say,
             "no stored fact named delivery_country"
         );
     }

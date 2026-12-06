@@ -369,6 +369,55 @@ cannot reach a key, another account, a tool with an effect, or another
 site; and the amount check, the link and the time on the quote are what the
 person and the main agent hold against the second.
 
+### What changed before the desk was built (2026-12-06)
+
+The reading (`docs/2026-11-18-shop-reach.md`), the two reviews of
+`scout-browser` and the LLM gateway all came after the section above.
+Where they disagree with it, these are followed.
+
+- **What it is for is narrower.** Every delivery cost in the reading stood
+  on a page a plain read reaches for 3,000 to 6,000 tokens. What only a
+  session read was the price of a variant with no address of its own, on
+  two shops of ten. So the main agent is offered the desk for that, after
+  `fetch_page` has read the product page and the variant asked for has no
+  price on it and no link of its own, and not as another way to read a
+  page.
+- **A session is 180 seconds, and so is the specialist.** `limits.rs` has
+  the reading's 180 seconds and not the 120 above. `SPECIALIST_BUDGET` is
+  180 seconds too, so a page's session gets what is left of the desk's
+  own deadline and no more, and the desk closes every session it opened
+  before it answers. A desk called late in a run has less: what the run
+  has left less 45 seconds (`specialist::budget_within`, 2026-12-06), so
+  the session's own deadline is the desk's, not `limits.rs`'s, when that
+  is sooner.
+- **Twelve turns stay, and are expected to be spent.** 13 of 16 sessions
+  used all twelve or were cut. A page's run that ends without a
+  `report_offer` reports that it found nothing, with the address it ended
+  on, and what it cost is counted all the same.
+- **An amount is checked against every page of the session.** The desk
+  keeps each outline a session returned and accepts an amount written in
+  any of them: the last page held three of the nine numbers only a
+  session read. The address is still the session's.
+- **A delivery cost is checked as `shop_delivery` checks one**
+  (`tools/delivery.rs`, `checked`): every amount written, "free" only
+  beside a word for delivery, and only for a country the page names or
+  the shop's own. A cost that fails is dropped and the offer kept.
+- **The loop does not leave these to the model**, and `scout-browser`
+  already holds them: a session ends itself at a refusal page, and a
+  checkout or a sign-in is an address refused.
+- **The model is a role of the gateway**, not a `SHOP_MODEL` variable: a
+  `shop` role in `LLM_CONFIG`, which needs a target that can do tools and
+  falls to `main`'s tier where the file names none, as `flight` does. At
+  83,000 tokens a session, three pages are a quarter of a million tokens
+  a call: the cost column of `model_calls` is the reading after two weeks.
+- **The pod, when the desk is switched on:** its memory limit goes to
+  2 Gi, and the fence check's "a session in the pod" line becomes a
+  failure like the render's (`scripts/check-browser-fence.sh` only says
+  so today).
+
+What `scout-browser` owed before anything called it is on the board card
+"Before anything calls scout-browser" and in the crate's own doc.
+
 ## Part 4 — Cart links
 
 Where Gate 2's second table shows a shop has a stable link that preselects a
@@ -443,7 +492,10 @@ effect.
   should use it is a product decision, not made here.
 - **Sixty days and ten watches** are first guesses; the counters will say.
 - **`--no-sandbox`.** In a pod of its own, Chromium's own sandbox may work;
-  worth one try in story 4, not a condition of it.
+  worth one try in story 4, not a condition of it. _Closed 2026-12-06:_
+  the pod's seccomp profile refuses it, and a session's Chrome passes the
+  flag as the render's does (`scout-browser`'s `chrome.rs` says what that
+  gives up).
 
 ## Out of scope
 

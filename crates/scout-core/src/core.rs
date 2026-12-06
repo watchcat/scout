@@ -762,12 +762,35 @@ impl Core {
     }
 
     /// How long a model call's row is kept: the longest window `/stat`
-    /// is asked for. A chooser's rows are kept as long.
+    /// is asked for. A chooser's rows are kept as long. A kept answer
+    /// goes when it expires, which its own row says.
     const MODEL_CALLS_KEEP_DAYS: i64 = 90;
 
     async fn prune_model_calls(&self) -> anyhow::Result<usize> {
         let store = self.store();
-        blocking(move || Ok(store.prune_model_calls(Self::MODEL_CALLS_KEEP_DAYS)? + store.prune_model_choices(Self::MODEL_CALLS_KEEP_DAYS)?)).await
+        blocking(move || {
+            let now = chrono::Utc::now().naive_utc().to_string();
+            let (mut gone, mut failed) = (0, None);
+            // Each on its own: one table that cannot be pruned today must
+            // not leave the other two unpruned.
+            for pruned in [
+                store.prune_model_calls(Self::MODEL_CALLS_KEEP_DAYS),
+                store.prune_model_choices(Self::MODEL_CALLS_KEEP_DAYS),
+                store.prune_model_answers(&now),
+            ] {
+                match pruned {
+                    Ok(n) => gone += n,
+                    Err(e) => {
+                        failed.get_or_insert(e);
+                    }
+                }
+            }
+            match failed {
+                Some(e) => Err(e),
+                None => Ok(gone),
+            }
+        })
+        .await
     }
 
     /// How long a sent outbox row is kept. Months rather than days, because
@@ -954,6 +977,32 @@ mod tests {
         let admins: HashSet<i64> = [99_i64].into_iter().collect();
         assert!(is_admin_id(&admins, 99));
         assert!(!is_admin_id(&admins, 11));
+    }
+
+    #[tokio::test]
+    async fn the_hourly_prune_takes_kept_answers_that_expired() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::start(crate::config::Config::for_test(dir.path().join("prune.duckdb").to_str().unwrap()), None).unwrap();
+        let answer = |key: &str, expires_at: &str| crate::store::StoredAnswer {
+            key: key.into(),
+            role: "page".into(),
+            tier: "legacy".into(),
+            provider: "p".into(),
+            model: "m".into(),
+            answer: "text".into(),
+            tokens: 1,
+            written_at: "2026-01-01 00:00:00.000".into(),
+            expires_at: expires_at.into(),
+        };
+        core.store().keep_answer(&answer("old", "2026-01-02 00:00:00.000")).unwrap();
+        core.store().keep_answer(&answer("new", "2999-01-01 00:00:00.000")).unwrap();
+
+        assert_eq!(core.prune_model_calls().await.unwrap(), 1);
+
+        let now = chrono::Utc::now().naive_utc().to_string();
+        assert!(core.store().stored_answer("new", &now).unwrap().is_some());
+        assert!(core.store().drop_answer("new").unwrap());
+        assert!(!core.store().drop_answer("old").unwrap(), "already pruned");
     }
 
     #[test]

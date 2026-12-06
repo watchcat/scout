@@ -654,6 +654,18 @@ provider, model, how it ended, tries, time to first chunk, tokens, cost at
 list price; kept 90 days) and a count under `scout_model_*` on the metrics
 page.
 
+A side call asked the same question twice is not asked of a model the
+second time. The answer to a PDF's page, a booking's extraction, a photo
+and a shop's delivery page is kept in `model_answers` under a hash of the
+call, its tier, the preamble and the whole prompt, and given again: a
+page and an extraction for a day, which covers the three tries a mail
+gets; a delivery page for a week; a photo for thirty days. An answer is
+kept only once its caller could read it, and an extraction only when it
+found a booking, so a reply that was not the JSON asked for, or a file
+sent again after nothing was found in it, is asked again. A hit is a row
+in `model_calls` that says `cached` and how many tokens it saved, and a
+count in `scout_model_answer_cache_total`.
+
 With only the `LLM_*` variables set, each role has a single target and the
 gateway retries it. `LLM_CONFIG` names a file that says more: targets with
 their prices, tiers that order them, and which tier each role starts on and
@@ -672,7 +684,7 @@ Measured against the real API: 0.2 s an answer, about $0.000017 each.
 
 The agent chooses tools; the tools enforce the rules. Page budgets, search
 budgets, dead-link probes, price extraction and the price maths all live in
-Rust, where they can be tested — `cargo test` runs **1,902 tests** with HTTP
+Rust, where they can be tested — `cargo test` runs **1,927 tests** with HTTP
 mocked via wiremock and DuckDB on temp files. No network, no API keys, no
 flakiness. The schema migration that moved every table onto account ids was
 rehearsed against a copy of the live database before it ran on the real one,
@@ -833,6 +845,11 @@ of JavaScript in the browser client.
 - **Failover is between targets you configured.** One provider and one
   model, the default, gets retries and nothing else. A run that has begun
   answering on one target does not move to another mid-answer.
+- **A kept answer is not asked again.** A page read wrongly is read the
+  same for a day, and a photo described wrongly for thirty, unless its
+  caption changes. Kept answers hold what was read, a page's text or a
+  booking, with no account beside them, in the same database as the mail
+  they came from.
 
 ---
 

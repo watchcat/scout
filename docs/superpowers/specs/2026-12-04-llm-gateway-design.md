@@ -454,3 +454,31 @@ code does. The plan is
   same tier twice, a sentence about no tier, a limit over 5 s, an
   address that is not https.
 - **Left for later**: the `/stat` line for Jev.
+
+## What building step 3 changed
+
+Where this section and the ones above disagree, this one is what the
+code does. The plan is
+`docs/superpowers/plans/2026-12-06-llm-gateway-step-3-stored-answers.md`.
+
+- **The store sits above the model, in `side_call_with`.** It looks
+  before an agent is built and keeps after the caller has read the
+  answer. The `GatewayModel` only remembers who last answered it.
+- **An answer is kept when its caller says so.** `side_call_with` takes a
+  reader: `Keep`, `Once`, or an error. A reply that was not the JSON
+  asked for is `Unread`, kept nowhere, and the retry asks again.
+- **A kept answer its caller can no longer read is dropped** and the
+  model asked: counted as `dropped`.
+- **A page and an extraction are kept one day, not thirty.** They serve
+  the three tries of one mail, five minutes apart. An extraction is kept
+  only when it found a booking: a file sent again after nothing was
+  found is asked again, as `inbox.rs` already promised.
+- **A delivery answer is kept only when the check against the page took
+  it.**
+- **The table also holds the provider**, for the `cached` row.
+- **A hit's row** has the tier and model of the first call, no tries, no
+  tokens, no cost, and the first call's input and output tokens as
+  tokens saved.
+- **Side calls carry no account**, so neither do kept answers.
+- **The hourly prune takes each table on its own**: one that fails no
+  longer leaves the others unpruned.

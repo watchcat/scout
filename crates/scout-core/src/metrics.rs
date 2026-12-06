@@ -177,6 +177,7 @@ pub struct Metrics {
     model_cost: Counter,
     model_failovers: Counter,
     model_choices: Counter,
+    model_answers: Counter,
     model_first_byte: Histogram,
     model_call_duration: Histogram,
     /// Targets by (provider, model), and whether each one's breaker is open.
@@ -210,6 +211,7 @@ impl Default for Metrics {
             model_cost: Counter::new(&["role", "provider", "model"]),
             model_failovers: Counter::new(&["role", "from", "to"]),
             model_choices: Counter::new(&["role", "tier", "outcome"]),
+            model_answers: Counter::new(&["call", "outcome"]),
             model_first_byte: Histogram::new(MODEL_BUCKETS),
             model_call_duration: Histogram::new(MODEL_BUCKETS),
             breakers: Mutex::new(BTreeMap::new()),
@@ -347,6 +349,19 @@ impl Metrics {
         self.model_choices.add(&[role, tier, outcome]);
     }
 
+    /// A side call's kept answer: `hit` when one was served, `miss` when
+    /// none was there, `stored` when a new one was kept, `dropped` when a
+    /// kept one could no longer be read by its caller.
+    pub fn model_answer(&self, call: &str, outcome: &str) {
+        self.model_answers.add(&[call, outcome]);
+    }
+
+    /// A model call a kept answer served: counted as `cached` under the
+    /// model that answered the first time, with no tokens, time or cost.
+    pub fn model_call_cached(&self, role: &str, provider: &str, model: &str) {
+        self.model_calls.add(&[role, provider, model, "cached"]);
+    }
+
     /// A target's breaker opened or closed.
     pub fn model_breaker(&self, provider: &str, model: &str, open: bool) {
         self.breakers.lock().unwrap_or_else(|e| e.into_inner()).insert((provider.to_string(), model.to_string()), open);
@@ -400,6 +415,7 @@ impl Metrics {
         self.model_cost.render_millionths(&mut out, "scout_model_cost_usd_total", "What the model calls cost at list price, in US dollars, by role, provider and model.");
         self.model_failovers.render(&mut out, "scout_model_failovers_total", "Model calls one target failed and another answered, by role and the two targets.");
         self.model_choices.render(&mut out, "scout_model_choices_total", "Questions put to the chooser, by role, the tier it picked (none when it did not answer) and what came of it: used, shadow (recorded only), unsure (under the confidence asked for), timeout, error.");
+        self.model_answers.render(&mut out, "scout_model_answer_cache_total", "Kept answers of side calls, by call and what happened: hit (served with no model call), miss (none kept), stored (a new answer kept), dropped (a kept answer its caller could not read).");
         self.model_first_byte.render(&mut out, "scout_model_first_byte_seconds", "How long a streamed model call waited for its first chunk.");
         self.model_call_duration.render(&mut out, "scout_model_call_seconds", "How long a model call on one target took, start to end.");
         header(&mut out, "scout_model_breaker_open", "1 while a model target is being skipped after failing, 0 once it answers again.", "gauge");
@@ -1037,5 +1053,22 @@ mod tests {
         let out = m.render();
         assert!(out.contains("scout_model_choices_total{role=\"main\",tier=\"cheap\",outcome=\"used\"} 2"), "{out}");
         assert!(out.contains("scout_model_choices_total{role=\"flight\",tier=\"none\",outcome=\"timeout\"} 1"), "{out}");
+    }
+
+    #[test]
+    fn a_kept_answer_is_counted_by_call_and_what_happened_and_a_hit_is_a_cached_model_call() {
+        let m = Metrics::default();
+        m.model_answer("page", "miss");
+        m.model_answer("page", "stored");
+        m.model_answer("page", "hit");
+        m.model_answer("page", "hit");
+        m.model_call_cached("page", "api.minimax.io", "minimax-m4");
+
+        let out = m.render();
+        assert!(out.contains("scout_model_answer_cache_total{call=\"page\",outcome=\"hit\"} 2\n"), "{out}");
+        assert!(out.contains("scout_model_answer_cache_total{call=\"page\",outcome=\"miss\"} 1\n"), "{out}");
+        assert!(out.contains("scout_model_answer_cache_total{call=\"page\",outcome=\"stored\"} 1\n"), "{out}");
+        assert!(out.contains("scout_model_calls_total{role=\"page\",provider=\"api.minimax.io\",model=\"minimax-m4\",outcome=\"cached\"} 1\n"), "{out}");
+        assert!(!out.contains("scout_model_call_ms_total{role=\"page\""), "a hit took no model's time: {out}");
     }
 }

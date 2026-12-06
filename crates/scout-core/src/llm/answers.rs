@@ -74,27 +74,33 @@ impl Gateway {
     }
 
     /// The answer kept under `key`, if one is there and has not expired.
-    /// A hit is written down as a model call that cost nothing and saved
-    /// what the first call spent. A store that cannot be read is a miss.
-    pub(crate) async fn stored_answer(&self, role: Role, ctx: &Ctx, key: &str) -> Option<String> {
+    /// Finding one is not yet a hit: its caller has still to read it, and
+    /// says so with `served`. A store that cannot be read is a miss.
+    pub(crate) async fn stored_answer(&self, role: Role, ctx: &Ctx, key: &str) -> Option<StoredAnswer> {
         let store = self.store.clone()?;
-        let began = std::time::Instant::now();
-        let found = {
-            let (store, key, now) = (store.clone(), key.to_string(), now_text());
-            match crate::core::blocking(move || store.stored_answer(&key, &now)).await {
-                Ok(found) => found,
-                Err(e) => {
-                    tracing::warn!(error = %e, "could not look for a kept answer");
-                    None
-                }
+        let (key, now) = (key.to_string(), now_text());
+        let found = match crate::core::blocking(move || store.stored_answer(&key, &now)).await {
+            Ok(found) => found,
+            Err(e) => {
+                tracing::warn!(error = %e, "could not look for a kept answer");
+                None
             }
         };
-        let Some(found) = found else {
+        if found.is_none() {
             ctx.metrics.model_answer(role.as_str(), "miss");
-            return None;
-        };
+        }
+        found
+    }
+
+    /// A kept answer was read by its caller and stood in for a model
+    /// call: written down as a call that cost nothing and saved what the
+    /// first one spent.
+    pub(crate) async fn served(&self, role: Role, ctx: &Ctx, found: &StoredAnswer) {
         ctx.metrics.model_answer(role.as_str(), "hit");
         ctx.metrics.model_call_cached(role.as_str(), &found.provider, &found.model);
+        let Some(store) = self.store.clone() else {
+            return;
+        };
         let row = ModelCallRow {
             run_id: ctx.run_id,
             account_id: ctx.account_id,
@@ -110,7 +116,7 @@ impl Gateway {
             error_kind: None,
             tries: 0,
             first_byte_ms: None,
-            total_ms: began.elapsed().as_millis().min(i64::MAX as u128) as i64,
+            total_ms: 0,
             input_tokens: 0,
             cached_tokens: 0,
             output_tokens: 0,
@@ -121,7 +127,6 @@ impl Gateway {
         if let Err(e) = crate::core::blocking(move || store.record_model_call(&row)).await {
             tracing::warn!(error = %e, "could not record a model call served from a kept answer");
         }
-        Some(found.answer)
     }
 
     /// Keeps `answer` under `key` for as long as `role`'s answers are
@@ -254,7 +259,10 @@ mod tests {
 
         assert_eq!(gateway.stored_answer(Role::Page, &ctx, &key).await, None);
         gateway.keep_answer(Role::Page, &ctx, &key, "Hotel Mashuk", by_a()).await;
-        assert_eq!(gateway.stored_answer(Role::Page, &ctx, &key).await.as_deref(), Some("Hotel Mashuk"));
+        let found = gateway.stored_answer(Role::Page, &ctx, &key).await.expect("kept a moment ago");
+        assert_eq!(found.answer, "Hotel Mashuk");
+        assert!(db.model_calls().unwrap().is_empty(), "found is not served: its caller has not read it yet");
+        gateway.served(Role::Page, &ctx, &found).await;
 
         let rows = db.model_calls().unwrap();
         assert_eq!(rows.len(), 1, "the miss wrote nothing: {rows:?}");
@@ -286,11 +294,12 @@ mod tests {
 
         gateway.keep_answer(Role::Delivery, &ctx, &key, "{}", by_a()).await;
 
-        let in_six_days = (chrono::Utc::now().naive_utc() + chrono::Duration::days(6)).to_string();
-        let in_eight_days = (chrono::Utc::now().naive_utc() + chrono::Duration::days(8)).to_string();
-        let kept: StoredAnswer = db.stored_answer(&key, &in_six_days).unwrap().expect("still there on the sixth day");
+        let week = chrono::Duration::days(7);
+        let just_short = (chrono::Utc::now().naive_utc() + week - chrono::Duration::minutes(1)).to_string();
+        let just_past = (chrono::Utc::now().naive_utc() + week + chrono::Duration::minutes(1)).to_string();
+        let kept: StoredAnswer = db.stored_answer(&key, &just_short).unwrap().expect("still there a minute short of a week");
         assert_eq!((kept.role.as_str(), kept.tier.as_str(), kept.tokens), ("delivery", "standard", 12));
-        assert_eq!(db.stored_answer(&key, &in_eight_days).unwrap(), None, "gone by the eighth");
+        assert_eq!(db.stored_answer(&key, &just_past).unwrap(), None, "gone a minute past it");
     }
 
     #[tokio::test]
@@ -422,7 +431,9 @@ mod tests {
 
         assert_eq!(read, "new shape");
         assert_eq!(a.times_asked(), 2);
-        assert!(counts.render().contains("scout_model_answer_cache_total{call=\"page\",outcome=\"dropped\"} 1\n"));
+        let page = counts.render();
+        assert!(page.contains("scout_model_answer_cache_total{call=\"page\",outcome=\"dropped\"} 1\n"));
+        assert!(!page.contains("outcome=\"hit\"") && !page.contains("outcome=\"cached\""), "an answer nobody could read saved nothing: {page}");
         // And the new one took its place.
         assert_eq!(side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", only_new).await.unwrap(), "new shape");
         assert_eq!(a.times_asked(), 2);
@@ -438,6 +449,22 @@ mod tests {
         assert!(side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", whole).await.is_err());
         assert_eq!(side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", whole).await.unwrap(), "Hotel Mashuk");
         assert_eq!(a.times_asked(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_kept_under_the_target_that_gave_it_not_the_one_that_failed() {
+        let (db, _dir) = store();
+        let a = Scripted::new(&[Say::Fail(400)]);
+        let b = Scripted::new(&[Say::Text("from b")]);
+        let gateway = gateway_over(&[target("a", a), target("b", b)], Some(db.clone()));
+        let counts = metrics();
+
+        side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", whole).await.unwrap();
+        side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", whole).await.unwrap();
+
+        let rows = db.model_calls().unwrap();
+        let cached = rows.last().unwrap();
+        assert_eq!((cached.outcome.as_str(), cached.provider.as_str(), cached.model.as_str()), ("cached", "b.example", "b-model"));
     }
 
     #[tokio::test]

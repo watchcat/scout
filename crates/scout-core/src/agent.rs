@@ -263,7 +263,13 @@ impl std::fmt::Display for Unread {
     }
 }
 
-impl std::error::Error for Unread {}
+impl std::error::Error for Unread {
+    /// The reader's own causes, so `{:#}` on this prints what it would
+    /// have printed on the reader's error.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.why.source()
+    }
+}
 
 /// One tool-less side call: `preamble` and `prompt` to the model of
 /// `call`'s role, bounded by `budget`. The gateway times and counts it;
@@ -311,8 +317,11 @@ pub(crate) async fn side_call_with<T>(
     let key = gateway.answer_key(role, preamble, &prompt);
     if let Some(key) = &key {
         if let Some(kept) = gateway.stored_answer(role, &ctx, key).await {
-            match read(&kept) {
-                Ok(read) => return Ok(read.into_inner()),
+            match read(&kept.answer) {
+                Ok(read) => {
+                    gateway.served(role, &ctx, &kept).await;
+                    return Ok(read.into_inner());
+                }
                 // Kept by a build that read answers differently.
                 Err(_) => gateway.drop_answer(role, &ctx, key).await,
             }

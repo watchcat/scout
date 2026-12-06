@@ -473,8 +473,12 @@ code does. The plan is
   the three tries of one mail, five minutes apart. An extraction is kept
   only when it found a booking: a file sent again after nothing was
   found is asked again, as `inbox.rs` already promised.
-- **A delivery answer is kept only when the check against the page took
-  it.**
+- **A delivery answer is kept only when it settled the matter**: a cost
+  the page bears out, or a plain no. One that left the terms open is
+  asked again, since the desk re-reads those after two days because the
+  model gets them wrong.
+- **A kept answer counts as a hit once its caller has read it**, not
+  when it is found.
 - **The table also holds the provider**, for the `cached` row.
 - **A hit's row** has the tier and model of the first call, no tries, no
   tokens, no cost, and the first call's input and output tokens as

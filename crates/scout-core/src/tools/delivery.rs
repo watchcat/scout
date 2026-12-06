@@ -936,12 +936,17 @@ impl Reader<'_> {
         reading.cut = hit_the_cap(&text);
         reading.text = Some(text.clone());
         at_the_model.store(true, Ordering::Relaxed);
-        // Kept for a week, and only when the check against the page took
-        // it: an answer the check refused is asked again next time.
+        // Kept for a week, and only when it settled the matter: a cost
+        // the page bears out, or a plain no. What the check refused is
+        // asked again next time, and so is an answer that left the terms
+        // open — `still_good` re-reads those after two days because the
+        // model gets "other" wrong, and a kept answer would hand the same
+        // wrong one back.
         let asked = side_call_with(self.gateway, self.metrics, SIDE_DELIVERY, READ_BUDGET, DELIVERY_PREAMBLE, prompt(host, country, &text), |said| {
             let (terms, refused) = checked(read_answer(said)?, &text, host, country);
             let read = (said.to_string(), terms, refused);
-            Ok(if refused.is_none() { Read::Keep(read) } else { Read::Once(read) })
+            let settled = refused.is_none() && matches!(read.1, Terms::Costs { .. } | Terms::NotDelivered);
+            Ok(if settled { Read::Keep(read) } else { Read::Once(read) })
         });
         let (said, terms, refused) = match asked.await {
             Ok(read) => read,
@@ -2189,6 +2194,34 @@ mod desk_tests {
         assert!(reading.text.is_none());
         assert!(w.model.received_requests().await.unwrap().is_empty(), "and nothing of it is put to the model");
         assert_eq!(elsewhere.received_requests().await.unwrap().len(), 2, "each redirect was followed, and then refused");
+    }
+
+    #[tokio::test]
+    async fn terms_the_page_bears_out_are_not_asked_for_twice_and_an_answer_that_settled_nothing_is() {
+        for (said, settled, terms) in [
+            (READ_RIGHT, true, read_right()),
+            (r#"{"delivers": true, "by": "other"}"#, false, Terms::Depends),
+            // A cost that is not on the page: the check refuses it.
+            (r#"{"delivers": true, "by": "order_value", "bands": [{"from": 0, "cost": 4.95}], "currency": "EUR"}"#, false, Terms::Silent),
+            ("The page lists several couriers.", false, Terms::Unread),
+        ] {
+            let w = World::new().await;
+            w.serve(PRODUCT, 200, &product_page(Some(DELIVERY))).await;
+            w.serve(DELIVERY, 200, &delivery_page()).await;
+            w.model_says(said).await;
+            let http = reqwest::Client::builder().no_proxy().build().unwrap();
+            // The core's own gateway: the one with a store behind it.
+            let reader = Reader { reach: Reach::Unguarded(&http), gateway: &w.core.deps.gateway, metrics: w.metrics };
+            let (offer, nl) = (w.url(PRODUCT), country("NL").unwrap());
+
+            let first = reader.read(None, SHOP, &offer, nl, &AtomicBool::new(false)).await;
+            let second = reader.read(None, SHOP, &offer, nl, &AtomicBool::new(false)).await;
+
+            assert_eq!(first.terms, terms, "{said}");
+            assert_eq!((&second.terms, &second.detail, &second.answer, second.model_failed), (&first.terms, &first.detail, &first.answer, first.model_failed), "{said}");
+            let asked = w.model.received_requests().await.unwrap().len();
+            assert_eq!(asked, if settled { 1 } else { 2 }, "{said}");
+        }
     }
 
     #[tokio::test]

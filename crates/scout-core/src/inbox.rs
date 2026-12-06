@@ -3417,6 +3417,29 @@ mod tests {
     const BASE64_PAGE_ONE: &str = "cGFnZS1vbmUtanBlZw==";
 
     #[tokio::test]
+    async fn an_extraction_is_kept_when_it_found_a_booking_and_asked_again_when_it_did_not() {
+        use wiremock::matchers::{method, path};
+        for (said, kept) in [(ROUND_TRIP, true), (r#"{"bookings":[]}"#, false), ("no json here", false)] {
+            let llm = wiremock::MockServer::start().await;
+            wiremock::Mock::given(method("POST")).and(path("/chat/completions")).respond_with(page_says(said)).mount(&llm).await;
+            let (core, _dir) = core_reading_with(&llm);
+
+            let first = extract(&core, "Your booking is confirmed").await;
+            let second = extract(&core, "Your booking is confirmed").await;
+
+            match (&first, &second) {
+                (Ok(first), Ok(second)) => {
+                    assert_eq!(first.len(), second.len(), "{said}");
+                    assert_eq!(first.iter().any(|e| e.booking), kept, "{said}");
+                }
+                (Err(_), Err(_)) => assert_eq!(said, "no json here"),
+                _ => panic!("the two readings of {said} ended differently"),
+            }
+            assert_eq!(llm.received_requests().await.unwrap().len(), if kept { 1 } else { 2 }, "{said}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_mail_reads_at_most_its_page_budget_across_all_its_files() {
         use wiremock::matchers::{method, path};
         let llm = wiremock::MockServer::start().await;

@@ -4,6 +4,7 @@
 //! caller's role, and writes down each one it tried. Nothing outside this
 //! module knows which provider answered.
 
+mod answers;
 mod backend;
 mod breaker;
 mod chooser;

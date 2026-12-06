@@ -1,5 +1,6 @@
 //! The model an agent is built on.
 
+use super::answers::Answered;
 use super::backend::{Chunks, Final};
 use super::chooser::{self, Chooser};
 use super::record::{now_text, OpenCall};
@@ -73,6 +74,7 @@ impl Gateway {
             stuck: Arc::new(std::sync::Mutex::new(None)),
             moved: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             chosen: Arc::new(tokio::sync::Mutex::new(None)),
+            answered: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -100,6 +102,9 @@ pub struct GatewayModel {
     /// The tier this run was chosen, once it has been asked for, shared
     /// by every clone: the inner `None` is "the role's own".
     chosen: Arc<tokio::sync::Mutex<Option<Option<String>>>>,
+    /// Who gave this model's last whole answer, shared by every clone:
+    /// what `side_call_with` writes beside an answer it keeps.
+    answered: Arc<std::sync::Mutex<Option<Answered>>>,
 }
 
 impl GatewayModel {
@@ -142,6 +147,11 @@ impl GatewayModel {
 
     fn stuck_to(&self) -> Option<String> {
         self.stuck.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Who gave this model's last whole answer, and what it cost.
+    pub(crate) fn answered(&self) -> Option<Answered> {
+        self.answered.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// The tier this run goes to, when a chooser said so. Asked on the
@@ -503,6 +513,11 @@ impl CompletionModel for GatewayModel {
                         }
                         self.healthy(hop);
                         self.stick(hop, failed_first.as_deref());
+                        *self.answered.lock().unwrap_or_else(|e| e.into_inner()) = Some(Answered {
+                            provider: hop.target.provider.clone(),
+                            model: hop.target.model.clone(),
+                            tokens: answer.usage.input_tokens.saturating_add(answer.usage.output_tokens),
+                        });
                         open.finish("ok", None, answer.usage).await;
                         return Ok(answer);
                     }
@@ -591,7 +606,7 @@ impl CompletionModel for GatewayModel {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::llm::backend::{Backend, Chunks};
     use crate::llm::target::{Can, Price, Target};

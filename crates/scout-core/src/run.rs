@@ -133,8 +133,12 @@ async fn run_with(
     // item arrives — so a run that stops receiving anything is bounded by
     // nothing. Observed once at fifteen minutes before the provider finally
     // errored, with the user watching a frozen progress message.
+    // Said to the observer too, so a desk called late in the run takes no
+    // longer than the run has left.
+    let ends = tokio::time::Instant::now() + RUN_BUDGET;
+    observer.ends_at(ends);
     let outcome: Result<Result<Option<&'static str>, anyhow::Error>, _> =
-        tokio::time::timeout(RUN_BUDGET, async {
+        tokio::time::timeout_at(ends, async {
             let mut stream = agent.stream_chat(prompt, history.clone()).await;
             loop {
                 // A silent stream is a stall only when nothing else in the
@@ -360,8 +364,9 @@ async fn run_with(
         );
         // The history of an interrupted run is never returned, so the
         // model's own notes are the material: its reasoning already lists
-        // the prices it confirmed.
-        let notes = tail_chars(&format!("{thinking}\n\n{streamed}"), WRAP_UP_CONTEXT);
+        // the prices it confirmed. A desk's report is not in them, being a
+        // tool's result, so it is handed over beside them.
+        let notes = wrap_up_notes(&thinking, &streamed, &observer.reports());
         let wrap_up = wrap_up_agent(&core.deps, &facts, account_id, observer);
         let asked = format!(
             "{WRAP_UP_NOTE}\nTell the user briefly that {reason}, then give the answer.\n\n\
@@ -623,6 +628,35 @@ fn tail_chars(text: &str, max: usize) -> String {
     text.chars().skip(count.saturating_sub(max)).collect()
 }
 
+/// What the wrap-up is given to write from: the reports a desk made in
+/// this run, then the model's own notes.
+///
+/// A run cut short after `ask_flights` answered had the report nowhere:
+/// the notes are the model's streamed text and reasoning, and a tool's
+/// result is neither, so fares already searched and paid for reached no
+/// one. The newest report is kept whole first and older ones while there
+/// is room, since a later call to a desk is usually the question as it
+/// now stands; a report longer than the room is cut at its end, where its
+/// findings are, after its summary and its rules.
+fn wrap_up_notes(thinking: &str, streamed: &str, reports: &[String]) -> String {
+    let own = tail_chars(&format!("{thinking}\n\n{streamed}"), WRAP_UP_CONTEXT);
+    let mut room = REPORT_CONTEXT;
+    let mut kept: Vec<String> = Vec::new();
+    for report in reports.iter().rev() {
+        if room == 0 {
+            break;
+        }
+        let part: String = report.chars().take(room).collect();
+        room -= part.chars().count();
+        kept.push(part);
+    }
+    if kept.is_empty() {
+        return own;
+    }
+    kept.reverse();
+    format!("{}\n\nYour own notes:\n{own}", kept.join("\n"))
+}
+
 /// The messages a run added to the history it was handed.
 ///
 /// A function rather than a slice expression inline, because the run around
@@ -701,6 +735,11 @@ fn is_plain_user_text(msg: &LlmMessage) -> bool {
 
 /// How much of the model's own notes to hand the wrap-up agent.
 const WRAP_UP_CONTEXT: usize = 6000;
+
+/// How much of the desks' reports to hand the wrap-up agent, beside its
+/// own notes. The parent would have read a report whole; this is a ceiling
+/// on a write-up that has ninety seconds, not a summary.
+const REPORT_CONTEXT: usize = 24_000;
 
 /// A pulse this old means the run is stuck: nothing in it — not the outer
 /// stream, not a specialist's nested run — has done anything for this long.
@@ -1471,6 +1510,37 @@ mod tests {
         assert!(is_max_turns(&"reached max turns limit: 16"));
         assert!(!is_max_turns(&"kagi api error (status 401): bad key"));
         assert!(!is_max_turns(&"perplexity request failed: timed out"));
+    }
+
+    #[test]
+    fn a_run_with_no_desk_writes_up_from_its_own_notes_as_before() {
+        assert_eq!(wrap_up_notes("weighing", "EUR 369.94", &[]), "weighing\n\nEUR 369.94");
+    }
+
+    #[test]
+    fn a_desks_report_reaches_the_wrap_up_ahead_of_the_models_own_notes() {
+        // The run was cut short after ask_flights answered: the fares are
+        // a tool's result, in neither the reasoning nor the text.
+        let report = "What ask_flights reported:\nSearched AMS to LIS.\nIts findings: EUR 212.40 on TAP".to_string();
+        let notes = wrap_up_notes("about to write the answer", "", std::slice::from_ref(&report));
+        assert!(notes.starts_with(&report), "got: {notes}");
+        assert!(notes.ends_with("Your own notes:\nabout to write the answer\n\n"), "got: {notes}");
+    }
+
+    #[test]
+    fn the_newest_report_is_kept_whole_before_an_older_one_gets_room() {
+        let older = format!("older {}", "o".repeat(REPORT_CONTEXT));
+        let newer = format!("newer {}", "n".repeat(REPORT_CONTEXT - 106));
+        let notes = wrap_up_notes("", "", &[older, newer.clone()]);
+        let desk = notes.split("\n\nYour own notes:").next().unwrap();
+        assert_eq!(desk.chars().count(), REPORT_CONTEXT + 1, "the room, and the line between the two");
+        assert!(desk.ends_with(&newer), "the newest whole, and last as it was made last");
+        assert!(desk.starts_with("older ooo"), "the older one cut at its end");
+        // And one report longer than the room keeps its head.
+        let long = format!("summary and rules {}", "f".repeat(REPORT_CONTEXT));
+        let notes = wrap_up_notes("", "", &[long]);
+        assert!(notes.starts_with("summary and rules fff"));
+        assert_eq!(notes.split("\n\nYour own notes:").next().unwrap().chars().count(), REPORT_CONTEXT);
     }
 
     #[test]

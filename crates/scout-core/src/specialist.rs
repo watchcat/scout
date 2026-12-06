@@ -33,6 +33,27 @@ pub struct Report {
     pub guidance: Vec<String>,
 }
 
+impl Report {
+    /// The report as the wrap-up reads it, should the run be cut short
+    /// before the parent has answered from it. The rules come before the
+    /// findings, because the text is cut at its end when it is long and a
+    /// fare shown without its rules is the worse loss.
+    pub(crate) fn as_notes(&self, desk: &str) -> String {
+        let mut notes = format!("What {desk} reported:\n{}\n", self.summary);
+        if !self.guidance.is_empty() {
+            notes.push_str("How to present it:\n");
+            for rule in &self.guidance {
+                notes.push_str(&format!("- {rule}\n"));
+            }
+        }
+        if !self.findings.is_empty() {
+            let findings = serde_json::to_string(&self.findings).unwrap_or_default();
+            notes.push_str(&format!("Its findings, as its tools returned them:\n{findings}\n"));
+        }
+        notes
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SpecialistError {
     /// Phrased for the model to relay, not as a diagnostic.
@@ -149,9 +170,34 @@ impl Collector {
     }
 }
 
-/// How long one nested run may take. Inside the outer run's own budget,
-/// and long enough for a flexible-window search that fans out over a week.
+/// How long one nested run may take at most: long enough for a
+/// flexible-window search that fans out over a week. A ceiling and not a
+/// promise: a run with less than this left gives the desk what it has,
+/// less [`PARENTS_SHARE`].
 pub const SPECIALIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// What a desk leaves of the run for the parent to answer from its report.
+///
+/// The budget was a fixed hundred and eighty seconds whatever the run had
+/// left of its three hundred, so a second call in one request could be
+/// running when the run ended: its findings were dropped with it, paid for
+/// and seen by nobody. A desk now ends this long before the run does, and
+/// hands over what it has by then.
+const PARENTS_SHARE: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Less than this and a desk is not started: a nested run needs a turn to
+/// make its call, the call itself (thirty seconds at the longest) and a
+/// turn to say what came back. The parent is told, in words it can relay.
+const WORTH_STARTING: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a desk may run: `ceiling`, or what the run has `left` less the
+/// parent's share when that is shorter. `None` when that is too little to
+/// start on. A desk outside a run (`left` of `None`) has its ceiling.
+fn budget_within(ceiling: std::time::Duration, left: Option<std::time::Duration>) -> Option<std::time::Duration> {
+    let Some(left) = left else { return Some(ceiling) };
+    let mine = left.saturating_sub(PARENTS_SHARE).min(ceiling);
+    (mine >= WORTH_STARTING.min(ceiling)).then_some(mine)
+}
 
 /// A nested stream silent for this long is stalled rather than thinking.
 ///
@@ -229,12 +275,20 @@ where
         use rig::streaming::{StreamedUserContent, StreamingChat};
 
         let started = tokio::time::Instant::now();
+        let Some(budget) = budget_within(self.budget, self.observer.left()) else {
+            self.observer.event(&format!("{} was not started: the run has too little time left", self.name), false);
+            return Err(SpecialistError::Failed(
+                "there is no time left in this request for another lookup; answer from what you \
+                 already have and say what was not looked up"
+                    .to_string(),
+            ));
+        };
         let mut collector = Collector::default();
         // No history on purpose: the brief is the whole conversation. The
         // one exception is the repair pass below, which continues the
         // turns the first pass made.
         let outcome: Result<Option<&'static str>, tokio::time::error::Elapsed> =
-            tokio::time::timeout(self.budget, async {
+            tokio::time::timeout(budget, async {
                 let mut prompt = args.brief.clone();
                 let mut history: Vec<rig::completion::Message> = Vec::new();
                 let mut repaired = false;
@@ -357,11 +411,17 @@ where
         tracing::info!(
             specialist = self.name,
             secs = started.elapsed().as_secs_f32(),
+            budget = budget.as_secs(),
             calls = collector.findings.len() + collector.pending.len(),
             cut_short = cut_short.unwrap_or("no"),
             "the specialist finished"
         );
-        collector.report(cut_short, &*self.guidance)
+        let report = collector.report(cut_short, &*self.guidance)?;
+        // Kept beside the run as well as returned to it: the parent may
+        // itself be cut short before it has answered, and what it was
+        // handed as a tool's result is in none of its own notes.
+        self.observer.keep_report(report.as_notes(self.name));
+        Ok(report)
     }
 }
 
@@ -895,5 +955,96 @@ mod tests {
             "got: {err}"
         );
         assert_eq!(rig::tool::Tool::name(&tool), "ask_probe");
+    }
+
+    #[test]
+    fn a_desk_has_what_the_run_has_left_less_the_parents_share() {
+        let secs = std::time::Duration::from_secs;
+        // Outside a run, and early in one, the ceiling.
+        assert_eq!(budget_within(SPECIALIST_BUDGET, None), Some(SPECIALIST_BUDGET));
+        assert_eq!(budget_within(SPECIALIST_BUDGET, Some(secs(295))), Some(SPECIALIST_BUDGET));
+        // The second call of a request: a first desk's 180 s and two turns
+        // of the parent's leave about 100 s of the run's 300.
+        assert_eq!(budget_within(SPECIALIST_BUDGET, Some(secs(100))), Some(secs(55)));
+        // Too little to make one call and say what it returned.
+        assert_eq!(budget_within(SPECIALIST_BUDGET, Some(secs(74))), None);
+        assert_eq!(budget_within(SPECIALIST_BUDGET, Some(secs(75))), Some(secs(30)));
+        assert_eq!(budget_within(SPECIALIST_BUDGET, Some(secs(0))), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_desk_called_late_ends_before_the_run_does_and_hands_over_what_it_has() {
+        // A hundred seconds of the run are left and the desk would take a
+        // hundred and fifty. Under the fixed budget the run's own deadline
+        // dropped it mid-call, findings and all.
+        let (events, _seen) = tokio::sync::mpsc::unbounded_channel();
+        let observer = std::sync::Arc::new(crate::observer::Observer::new(events, 1));
+        observer.ends_at(tokio::time::Instant::now() + std::time::Duration::from_secs(100));
+        let mut tool = specialist_with(scripted_waits(&[50, 50, 50]), observer.clone());
+        tool.budget = SPECIALIST_BUDGET;
+        let started = tokio::time::Instant::now();
+
+        let report = rig::tool::Tool::call(&tool, Brief { brief: "wait thrice".to_string() }).await.unwrap();
+
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(55), "the run's 100 s less the parent's 45");
+        assert_eq!(report.findings.len(), 1, "the wait that finished is handed over");
+        assert!(report.summary.contains("it took too long"), "got: {}", report.summary);
+        assert_eq!(observer.left(), Some(PARENTS_SHARE), "and the parent has its share to answer in");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_desk_with_no_time_to_work_in_is_not_started() {
+        let (events, _seen) = tokio::sync::mpsc::unbounded_channel();
+        let observer = std::sync::Arc::new(crate::observer::Observer::new(events, 1));
+        observer.ends_at(tokio::time::Instant::now() + std::time::Duration::from_secs(60));
+        let (agent, model) = scripted_turns(vec![vec![
+            rig::test_utils::MockStreamEvent::text("never asked"),
+            rig::test_utils::MockStreamEvent::final_response_with_default_usage(),
+        ]]);
+        let mut tool = specialist_with(agent, observer.clone());
+        tool.budget = SPECIALIST_BUDGET;
+        let started = tokio::time::Instant::now();
+
+        let err = rig::tool::Tool::call(&tool, Brief { brief: "too late".to_string() }).await.unwrap_err();
+
+        assert!(err.to_string().contains("no time left in this request"), "got: {err}");
+        assert!(err.to_string().contains("answer from what you already have"), "the parent is told what to do: {err}");
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+        assert!(model.requests().is_empty(), "no model call is paid for");
+        assert!(observer.reports().is_empty());
+        let rows = observer.take_rows();
+        assert_eq!(rows.len(), 1, "the trace says why the desk did nothing");
+        assert!(rows[0].detail.as_deref().unwrap_or_default().contains("too little time left"));
+    }
+
+    #[tokio::test]
+    async fn a_report_is_kept_beside_the_run_for_a_wrap_up_to_read() {
+        let (events, _seen) = tokio::sync::mpsc::unbounded_channel();
+        let observer = std::sync::Arc::new(crate::observer::Observer::new(events, 1));
+        let tool = specialist_with(scripted(7, 5), observer.clone());
+
+        let report = rig::tool::Tool::call(&tool, Brief { brief: "probe".to_string() }).await.unwrap();
+
+        let kept = observer.reports();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0], report.as_notes("ask_probe"));
+        let rules = kept[0].find("- 1 ok").expect("the rules are in it");
+        let findings = kept[0].find(r#""tool":"probe""#).expect("the findings are in it");
+        assert!(kept[0].starts_with("What ask_probe reported:\nProbed once.\n"), "got: {}", kept[0]);
+        assert!(rules < findings, "the rules come first, since the end is what a cut takes");
+    }
+
+    #[tokio::test]
+    async fn a_desk_that_could_not_answer_keeps_no_report() {
+        let (events, _seen) = tokio::sync::mpsc::unbounded_channel();
+        let observer = std::sync::Arc::new(crate::observer::Observer::new(events, 1));
+        // One turn allowed, and the first is a call: out of steps with
+        // nothing that succeeded.
+        let tool = specialist_with(scripted(-1, 1), observer.clone());
+
+        let outcome = rig::tool::Tool::call(&tool, Brief { brief: "break".to_string() }).await;
+
+        assert!(outcome.is_err(), "nothing succeeded: {outcome:?}");
+        assert!(observer.reports().is_empty(), "an error is the parent's to read, and is no report");
     }
 }

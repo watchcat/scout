@@ -29,6 +29,13 @@ pub struct Observer {
     /// it finishes: the streamed run, the flight desk's nested run, and
     /// the repair and wrap-up turns.
     usage: Mutex<rig::completion::Usage>,
+    /// When the run's own budget ends, once the run has started its clock.
+    /// A desk reads it to take no longer than the run has left.
+    ends: std::sync::OnceLock<tokio::time::Instant>,
+    /// What each desk reported to the run, oldest first, as text for the
+    /// wrap-up: a report is a tool's result, so a run cut short after it
+    /// has it nowhere in its own notes.
+    reports: Mutex<Vec<String>>,
 }
 
 fn now_iso() -> String {
@@ -54,7 +61,31 @@ impl Observer {
             started: std::time::Instant::now(),
             metrics: crate::metrics::global(),
             usage: Mutex::new(rig::completion::Usage::new()),
+            ends: std::sync::OnceLock::new(),
+            reports: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The run's budget ends at `at`. Said once, by the run, as its clock
+    /// starts; a second saying changes nothing.
+    pub(crate) fn ends_at(&self, at: tokio::time::Instant) {
+        let _ = self.ends.set(at);
+    }
+
+    /// How long the run has left, or `None` where no run has said when it
+    /// ends. Zero once the end has passed.
+    pub(crate) fn left(&self) -> Option<std::time::Duration> {
+        self.ends.get().map(|at| at.saturating_duration_since(tokio::time::Instant::now()))
+    }
+
+    /// A desk's report, kept for the wrap-up.
+    pub(crate) fn keep_report(&self, report: String) {
+        self.reports.lock().unwrap_or_else(|e| e.into_inner()).push(report);
+    }
+
+    /// Every report a desk has made in this run, oldest first.
+    pub(crate) fn reports(&self) -> Vec<String> {
+        self.reports.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// One model call's tokens, as the provider reported them, added to

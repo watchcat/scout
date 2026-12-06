@@ -133,7 +133,9 @@ sequenceDiagram
    one adult.
 3. **The specialist wrapper starts the desk.** `Specialist::call` in
    [`specialist.rs`](../crates/scout-core/src/specialist.rs) runs a nested
-   agent with the brief as its only prompt and no history. It has 180 seconds.
+   agent with the brief as its only prompt and no history. It has 180 seconds,
+   or less when the request has less left: it stops 45 seconds before the
+   request's own deadline, so the main agent can still answer.
    Each nested tool call is reported to the chat as progress, and each nested
    tool's real output is kept as a **finding**.
 4. **The flight agent works.** Its prompt is `FLIGHT_PREAMBLE` in
@@ -848,7 +850,9 @@ flowchart TD
 | Model turns in the main agent's streamed run | 20 | `agent::MAX_TURNS` |
 | Model turns of the flight desk | 12 per pass | `flights::FLIGHT_TURNS` |
 | The streamed run | 300 s | `run::RUN_BUDGET` |
-| One flight-desk call, both passes | 180 s | `specialist::SPECIALIST_BUDGET` |
+| One flight-desk call, both passes | 180 s at most | `specialist::SPECIALIST_BUDGET` |
+| What a desk call leaves of the run for the main agent | 45 s | `specialist::PARENTS_SHARE` |
+| The least time a desk call is started with | 30 s | `specialist::WORTH_STARTING` |
 | Silence before the run counts as stalled | 90 s, noticed within 15 s more | `run::STREAM_STALL` |
 | Silence before the desk counts as stalled | 60 s, noticed within 15 s more | `specialist::NESTED_STALL` |
 | One HTTP request to a provider | 30 s | `core.rs` |
@@ -1121,11 +1125,14 @@ served from the memo is not one.
   correction have no deadline of their own, and each may use the tools
   again, for up to 20 model turns
   ([section 7.3](#73-limits-inside-a-run)).
-- **Two desk calls can outlast the run.** The desk's deadline is a fixed
-  180 s and the streamed run's is 300 s. A second `ask_flights` call in one
-  request can be cut off by the run's deadline. Its report is then lost,
-  and the first call's report does not reach the wrap-up either, which is
-  written from the model's own notes. This is an open card on the board.
+- **A second desk call in one request gets less time.** The desk has
+  what the run has left less 45 s, and 180 s at most, so a call made
+  after a full first one has about a minute and returns what it found by
+  then. With under 75 s left it is not started, and the main agent is
+  told to answer from what it has. If the run is cut short all the same,
+  the wrap-up is given each desk report beside the model's own notes.
+  The cut-short turns themselves are still not kept in the conversation's
+  history: only the question and the written-up answer are.
 
 **What the traveller sees**
 

@@ -152,6 +152,12 @@ impl Pages {
         format!("http://{}{path}", self.addr)
     }
 
+    /// The address of `path` on this server by one of the names a test's
+    /// Chrome is told it has (`chrome::TEST_NAMES`): `www.shop.test`.
+    pub fn named(&self, host: &str, path: &str) -> String {
+        format!("http://{host}:{}{path}", self.addr.port())
+    }
+
     /// Every request so far, as `GET /path`, less the icon a browser asks
     /// for unbidden.
     pub fn asked(&self) -> Vec<String> {

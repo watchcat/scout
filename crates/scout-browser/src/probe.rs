@@ -13,6 +13,7 @@
 //! scout-browser probe dns <name>        a name, resolved by this pod's resolver
 //! scout-browser probe udp <ip:port>     a datagram out: a DNS question, and its answer
 //! scout-browser probe render <url>      a render asked of SCOUT_BROWSER_URL, as Scout asks one
+//! scout-browser probe session <url>     a session opened on a page there, read, and closed
 //! ```
 //!
 //! Each prints one line, `OK …` or `FAIL …`, and exits 0 or 1.
@@ -31,9 +32,14 @@ pub enum Probe {
     Dns(String),
     Udp(SocketAddr),
     Render(String),
+    Session(String),
 }
 
-const USAGE: &str = "usage: scout-browser probe tcp <host:port> | dns <name> | udp <ip:port> | render <url>";
+const USAGE: &str = "usage: scout-browser probe tcp <host:port> | dns <name> | udp <ip:port> | render <url> | session <url>";
+
+/// How long opening a session may take: a Chrome started, and a page
+/// loaded at the pace the reading's sessions ran at.
+const SESSION_WITHIN: Duration = Duration::from_secs(60);
 
 /// A DNS question for `example.com`'s address, as a resolver is asked.
 /// Any server for names answers it with something, even a refusal, so
@@ -54,6 +60,7 @@ pub fn parse(args: &[String]) -> Result<Probe, String> {
         "dns" => Ok(Probe::Dns(target.clone())),
         "udp" => target.parse().map(Probe::Udp).map_err(|_| format!("udp is sent to an address and a port, not {target}")),
         "render" => Ok(Probe::Render(target.clone())),
+        "session" => Ok(Probe::Session(target.clone())),
         _ => Err(USAGE.to_string()),
     }
 }
@@ -80,6 +87,47 @@ pub async fn run(probe: Probe, within: Duration, pod: Option<&str>) -> Result<St
         Probe::Dns(name) => tokio::time::timeout(within, dns(&name)).await.map_err(|_| no_answer())?,
         Probe::Udp(to) => tokio::time::timeout(within, udp(to)).await.map_err(|_| no_answer())?,
         Probe::Render(url) => render(&url, pod).await,
+        Probe::Session(url) => session(&url, pod).await,
+    }
+}
+
+/// The pod a render or a session is asked of.
+fn named(pod: Option<&str>, what: &str) -> Result<url::Url, String> {
+    let pod = pod.map(str::trim).filter(|pod| !pod.is_empty()).ok_or(format!("SCOUT_BROWSER_URL is not set, and {what} is asked of the pod it names"))?;
+    url::Url::parse(pod).map_err(|e| format!("SCOUT_BROWSER_URL is not an address: {e}"))
+}
+
+/// A session opened on `url`, and closed again whatever it showed: that a
+/// session's Chrome starts where this runs, behind the guard, and reads a
+/// public page. What the page was is said by its title.
+async fn session(url: &str, pod: Option<&str>) -> Result<String, String> {
+    let pod = named(pod, "a session")?;
+    let at = |path: &str| pod.join(path).map_err(|e| format!("SCOUT_BROWSER_URL is not an address to ask: {e}"));
+    let client = reqwest::Client::builder().timeout(SESSION_WITHIN).build().map_err(|e| e.to_string())?;
+    let asked = client.post(at("sessions")?).json(&serde_json::json!({ "url": url })).send().await;
+    let answer = asked.map_err(|e| format!("the browser pod could not be asked for a session: {e}"))?;
+    let status = answer.status();
+    let body = answer.text().await.map_err(|e| format!("the answer was not read: {e}"))?;
+    if !status.is_success() {
+        let said: String = body.chars().take(200).collect();
+        return Err(format!("no session was opened ({status}): {said}"));
+    }
+    // An answer that names no session leaves one open that this cannot
+    // close: it ends itself when its three minutes do.
+    let opened: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("the answer was not a session: {e}"))?;
+    let name = opened["session"].as_str().filter(|name| !name.is_empty()).ok_or("the answer named no session")?;
+    // Closed before anything is said of it, so that a page that was not the
+    // one hoped for leaves no Chrome behind for its three minutes.
+    let closed = client.delete(at(&format!("sessions/{name}"))?).send().await;
+    let title: String = opened["page"]["title"].as_str().unwrap_or_default().chars().take(120).collect();
+    let text = opened["page"]["text"].as_str().unwrap_or_default().chars().count();
+    let ended = opened["ended"].as_str();
+    match closed {
+        // A session that ended as it opened is gone already, and closing it finds none.
+        _ if ended.is_some() => Err(format!("the session ended as it opened: {}", ended.unwrap_or_default())),
+        Ok(answer) if answer.status().is_success() => Ok(format!("a session read {text} characters, titled {title:?}, and was closed")),
+        Ok(answer) => Err(format!("a session opened, titled {title:?}, and was not closed ({})", answer.status())),
+        Err(e) => Err(format!("a session opened, titled {title:?}, and was not closed: {e}")),
     }
 }
 
@@ -121,8 +169,7 @@ async fn udp(to: SocketAddr) -> Result<String, String> {
 }
 
 async fn render(url: &str, pod: Option<&str>) -> Result<String, String> {
-    let pod = pod.map(str::trim).filter(|pod| !pod.is_empty()).ok_or("SCOUT_BROWSER_URL is not set, and a render is asked of the pod it names")?;
-    let pod = url::Url::parse(pod).map_err(|e| format!("SCOUT_BROWSER_URL is not an address: {e}"))?;
+    let pod = named(pod, "a render")?;
     let renderer = scout_core::render::Renderer::remote(&pod).map_err(|e| e.to_string())?;
     let page = renderer.render(url).await.map_err(|e| e.to_string())?;
     Ok(format!("rendered {} bytes, titled {:?}", page.len(), title_of(&page)))
@@ -146,11 +193,12 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_is_one_of_four_and_its_one_target() {
+    fn a_probe_is_one_of_five_and_its_one_target() {
         assert_eq!(asked(&["tcp", "example.com:443"]), Ok(Probe::Tcp("example.com:443".into())));
         assert_eq!(asked(&["dns", "example.com"]), Ok(Probe::Dns("example.com".into())));
         assert_eq!(asked(&["udp", "1.1.1.1:53"]), Ok(Probe::Udp("1.1.1.1:53".parse().unwrap())));
         assert_eq!(asked(&["render", "https://example.com/"]), Ok(Probe::Render("https://example.com/".into())));
+        assert_eq!(asked(&["session", "https://example.com/"]), Ok(Probe::Session("https://example.com/".into())));
         for wrong in [&[][..], &["tcp"], &["tcp", "a:1", "b:2"], &["http", "example.com"]] {
             assert_eq!(asked(wrong), Err(USAGE.to_string()), "{wrong:?}");
         }
@@ -229,6 +277,36 @@ mod tests {
         // the render fails, and says so.
         let failed = run(Probe::Render("https://203.0.113.1/".into()), WITHIN, Some("http://127.0.0.1:0")).await.unwrap_err();
         assert!(failed.contains("the browser pod could not be asked"), "{failed}");
+    }
+
+    #[tokio::test]
+    async fn a_session_is_asked_of_the_pod_and_only_with_one_named() {
+        let session = || Probe::Session("https://203.0.113.1/".into());
+        assert!(run(session(), WITHIN, None).await.unwrap_err().contains("SCOUT_BROWSER_URL is not set, and a session"));
+        let failed = run(session(), WITHIN, Some("http://127.0.0.1:0")).await.unwrap_err();
+        assert!(failed.contains("the browser pod could not be asked for a session"), "{failed}");
+    }
+
+    #[tokio::test]
+    async fn a_session_is_opened_read_and_closed_by_the_servers_own_calls() {
+        use crate::testing::{shown, Scripted};
+        // The server as `main.rs` serves it, over a browser that is none.
+        let browser = Scripted::default();
+        browser.opening_with(Ok(shown("Example Domain")));
+        let sessions = browser.sessions(crate::limits::Limits::default());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pod = format!("http://{}", listener.local_addr().unwrap());
+        let serving = tokio::spawn(async move {
+            let _ = axum::serve(listener, crate::server::router(sessions, None::<std::sync::Arc<scout_core::render::Renderer>>)).await;
+        });
+        let said = run(Probe::Session(crate::testing::WIDGET.into()), WITHIN, Some(&pod)).await.unwrap();
+        assert!(said.contains(r#"titled "Example Domain""#) && said.ends_with("and was closed"), "{said}");
+        assert_eq!((browser.opened.load(std::sync::atomic::Ordering::SeqCst), browser.closed.load(std::sync::atomic::Ordering::SeqCst)), (1, 1));
+
+        // An address no session opens is said as the server says it.
+        let refused = run(Probe::Session("https://www.shop.example/checkout".into()), WITHIN, Some(&pod)).await.unwrap_err();
+        assert!(refused.starts_with("no session was opened (422"), "{refused}");
+        serving.abort();
     }
 
     #[test]

@@ -8,7 +8,8 @@
 # browser pod cannot reach counts as fenced only when that control could.
 # A probe that can never succeed proves nothing.
 #
-#   scripts/check-browser-fence.sh <tag> pod     the pod alone: its fence, what it holds, a render in it
+#   scripts/check-browser-fence.sh <tag> pod     the pod alone: its fence, what it holds, a render and a
+#                                                session in it
 #   scripts/check-browser-fence.sh <tag> scout   Scout's side: a render asked by Scout's pod, and Scout's
 #                                                own word that it renders through the pod
 #   scripts/check-browser-fence.sh <tag>         both
@@ -32,7 +33,8 @@ if [ "${1:-}" = "--dry-run" ]; then
             (169.254.169.254:80), a datagram out (udp 1.1.1.1:53),
             the browser pod from a pod that is not Scout's
     open:   a name resolved (dns example.com), a page's server (tcp example.com:443),
-            a render in the pod itself (render https://example.com/)
+            a render in the pod itself (render https://example.com/),
+            a session in the pod itself (session https://example.com/)
     held:   no key, token, secret or password in its environment, no volume but scratch,
             no service-account token, a root it cannot write
   (dry run) scout: a render asked by Scout's pod through the Service, and Scout's
@@ -185,6 +187,18 @@ if [ "$PHASE" != scout ]; then
     else
         echo "  SHUT     a render in the pod, https://example.com/: $(masked <<<"$out")"
         failed=1
+    fi
+    # And a session, which is another Chrome started another way: driven
+    # over a pipe for as long as it is open, where a render prints one page
+    # and ends. Nothing calls one yet, so one that does not open is said
+    # and fails nothing: a deploy is not stopped, and the pod not rolled
+    # back, over what nobody uses. With the shop desk this becomes a
+    # failure like the render's.
+    out=$(kubectl -n "$NS" exec deploy/scout-browser -- env SCOUT_BROWSER_URL=http://127.0.0.1:8091 scout-browser probe session https://example.com/ 2>&1)
+    if [[ $out == OK*'"Example Domain"'*'was closed' ]]; then
+        echo "  open     a session in the pod, https://example.com/"
+    else
+        echo "  NOT YET  a session in the pod, https://example.com/: $(masked <<<"$out")"
     fi
 
     echo "  into the browser pod"

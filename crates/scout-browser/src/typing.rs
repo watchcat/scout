@@ -11,6 +11,9 @@
 //! Two things are judged: the field, by what its page says of it, and the
 //! text, by its shape. The first is a list of words and is no better than
 //! the list; the second does not depend on what a page calls anything.
+//!
+//! The shapes of a card number and the silent field both came from the
+//! reviews listed on the board card "Before anything calls scout-browser".
 
 /// The most a session types into one field. The spec's number: a search
 /// term, a quantity and a postcode are all far shorter.
@@ -39,6 +42,7 @@ pub struct Field {
 const TOO_LONG: &str = "at most 64 characters may be typed";
 const NOT_A_FIELD: &str = "that is not a field that takes a line of text";
 const PERSONAL: &str = "that field is for something personal";
+const SAYS_NOTHING: &str = "that field says nothing of what it is for";
 
 /// What a page calls a field when it is a person's: a name, an email, a
 /// phone, a street or a place, a card or an account, a password, a date of
@@ -86,6 +90,9 @@ const PERSONAL_AUTOFILL: &[&str] = &[
     "street-address", "username", "new-password", "current-password", "one-time-code", "bday",
     "organization", "organization-title", "sex", "url", "photo",
 ];
+/// The autofill names for what a session does type, by which a field with
+/// nothing else to say for itself says enough.
+const TYPED_AUTOFILL: &[&str] = &["postal-code", "country", "country-name", "transaction-amount", "language"];
 const PERSONAL_AUTOFILL_STARTS: &[&str] =
     &["honorific-", "tel-", "address-line", "address-level", "bday-", "cc-"];
 
@@ -126,18 +133,71 @@ fn is_email_address(text: &str) -> bool {
     })
 }
 
-/// Whether `text` holds a payment card's number: 13 to 19 digits, written
-/// together or in groups with spaces or dashes between, whose last digit
-/// fits the rest by the check every such number is made to pass.
+/// The ASCII digit `c` stands for, where it is a digit as a card number
+/// may be written: ASCII, wide (what an input method set to full width
+/// types), Arabic-Indic and its eastern form, Devanagari, and the five
+/// mathematical alphabets. Another script's digit is a letter here, and
+/// ends the run it is in.
+fn card_digit(c: char) -> Option<char> {
+    let value = match c as u32 {
+        code @ 0x30..=0x39 => code - 0x30,
+        code @ 0xFF10..=0xFF19 => code - 0xFF10,
+        code @ 0x0660..=0x0669 => code - 0x0660,
+        code @ 0x06F0..=0x06F9 => code - 0x06F0,
+        code @ 0x0966..=0x096F => code - 0x0966,
+        code @ 0x1D7CE..=0x1D7FF => (code - 0x1D7CE) % 10,
+        _ => return None,
+    };
+    char::from_digit(value, 10)
+}
+
+/// What may stand between a card number's groups: anything that is neither
+/// a letter nor a digit. A space of any kind, a dash of any kind, a dot, a
+/// slash, an underscore, a comma, and the characters that take no room at
+/// all, which a review put between the groups and the list of separators
+/// this began as let through. A letter ends the run.
+fn is_card_separator(c: char) -> bool {
+    !c.is_alphanumeric()
+}
+
+/// Whether `text` holds a payment card's number: 13 to 19 digits that pass
+/// the Luhn check, written together or in groups with anything but a letter
+/// between, in the digits `card_digit` knows, with every window of
+/// consecutive groups a candidate and a number with a 3- or 4-digit
+/// security code written on still counting.
 ///
-/// A postcode, a quantity and a house number are far too short. A barcode
-/// is 13 digits with a check of another kind, so one in ten fits this one
-/// by chance and cannot be typed as a search term; the other nine can.
+/// A postcode, a quantity and a house number are far too short. What it
+/// costs is other text that is mostly digits, which fits by chance: one
+/// 13-digit barcode in ten, as before the windows; and, measured over
+/// 20,000 made-up strings of each shape when the windows came
+/// (2026-12-06), one run of 16 digits in five, one pair of dates in four,
+/// and two lists of five 4-digit groups in five. A session types a
+/// quantity, a postcode and search terms, and is told why a text was
+/// refused, so that is the cheaper mistake.
+///
+/// What it still does not see: a number with letters between its groups,
+/// and one written without a break after other digits or before more than
+/// a security code. Seeing those refuses most of what has digits in it.
 fn holds_card_number(text: &str) -> bool {
     let fits = |digits: &str| (13..=19).contains(&digits.len()) && passes_luhn(digits);
-    text.split(|c: char| !(c.is_ascii_digit() || c == ' ' || c == '-')).any(|run| {
-        let groups: Vec<&str> = run.split([' ', '-']).filter(|group| !group.is_empty()).collect();
-        fits(&groups.concat()) || groups.iter().any(|group| fits(group))
+    let fits_with_code = |digits: &str| {
+        fits(digits)
+            || (digits.len() > 3 && fits(&digits[..digits.len() - 3]))
+            || (digits.len() > 4 && fits(&digits[..digits.len() - 4]))
+    };
+    text.split(|c: char| card_digit(c).is_none() && !is_card_separator(c)).any(|run| {
+        let groups: Vec<String> = run
+            .split(is_card_separator)
+            .map(|part| part.chars().filter_map(card_digit).collect::<String>())
+            .filter(|digits| !digits.is_empty())
+            .collect();
+        (0..groups.len()).any(|start| {
+            let mut joined = String::new();
+            (start..groups.len()).any(|end| {
+                joined.push_str(&groups[end]);
+                fits_with_code(&joined)
+            })
+        })
     })
 }
 
@@ -226,6 +286,16 @@ pub fn typing_refused(field: &Field, text: &str) -> Option<&'static str> {
         .any(|word| !(postcode && PLACES.contains(&word)));
     if personal {
         return Some(PERSONAL);
+    }
+    // A field that says nothing of itself is not typed into: with no name,
+    // id, placeholder, label or title, and no autofill name for something
+    // a session types, there is nothing to judge it by. Any other autofill
+    // token says nothing: `off`, and what pages write to defeat autofill
+    // (`nope`, `new-off`, `false`), are the common ones. A search box says
+    // what it is by its type, and its placeholder is deliberately not read.
+    let says_what_it_takes = autofill.split_whitespace().any(|token| TYPED_AUTOFILL.contains(&token));
+    if said.trim().is_empty() && !says_what_it_takes && kind != "search" {
+        return Some(SAYS_NOTHING);
     }
     // A numeric keypad is how a shop asks for a postcode or a quantity; a
     // phone number it is not.
@@ -516,5 +586,119 @@ mod tests {
         for kind in ["checkbox", "radio", "file", "submit", "button", "hidden", "date", "url", "color", "range"] {
             no(named(kind, "q"));
         }
+    }
+
+    #[test]
+    fn a_card_number_with_its_security_code_written_on_is_still_a_card_number() {
+        let field = named("search", "q");
+        let card = "that is the number of a payment card, and a session types none";
+        for text in [
+            "4111 1111 1111 1111 123",
+            "4111111111111111 123",
+            "4111111111111111123",
+            "4111 1111 1111 1111 1234",
+            "4111111111111111 1234",
+            "41111111111111111234",
+            "5500005555555559 123",
+            "378282246310005 1234",
+        ] {
+            assert_eq!(typing_refused(&field, text), Some(card), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_card_number_after_another_group_of_digits_is_still_a_card_number() {
+        let field = named("search", "q");
+        let card = "that is the number of a payment card, and a session types none";
+        for text in ["12 4111 1111 1111 1111", "2 x 4111-1111-1111-1111"] {
+            assert_eq!(typing_refused(&field, text), Some(card), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_card_number_with_dots_slashes_or_wide_digits_is_still_a_card_number() {
+        let field = named("search", "q");
+        let card = "that is the number of a payment card, and a session types none";
+        for text in [
+            "4111.1111.1111.1111",
+            "4111/1111/1111/1111",
+            "４１１１ １１１１ １１１１ １１１１",
+            "4111 １１１１ 1111 １１１１",
+        ] {
+            assert_eq!(typing_refused(&field, text), Some(card), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_card_number_with_other_spaces_or_dashes_between_its_groups_is_still_a_card_number() {
+        let field = named("search", "q");
+        let card = "that is the number of a payment card, and a session types none";
+        for text in ["4111\u{00A0}1111\u{00A0}1111\u{00A0}1111", "4111\u{3000}1111\u{3000}1111\u{3000}1111"] {
+            assert_eq!(typing_refused(&field, text), Some(card), "{text}");
+        }
+        for dash in ['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}'] {
+            let text = format!("4111{dash}1111{dash}1111{dash}1111");
+            assert_eq!(typing_refused(&field, &text), Some(card), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_card_number_is_one_whatever_but_a_letter_stands_between_its_groups() {
+        let field = named("search", "q");
+        let card = "that is the number of a payment card, and a session types none";
+        // A wide hyphen and a minus, punctuation, and what takes no room:
+        // a zero-width space, a soft hyphen, a word joiner, a byte-order mark.
+        for between in ['\u{FF0D}', '\u{2212}', '_', ',', ':', '·', '*', '+', '|', '\u{200B}', '\u{00AD}', '\u{2060}', '\u{FEFF}', '\u{200D}'] {
+            let text = format!("4111{between}1111{between}1111{between}1111");
+            assert_eq!(typing_refused(&field, &text), Some(card), "{:?}", between);
+        }
+        assert_eq!(typing_refused(&field, "４１１１－１１１１－１１１１－１１１１"), Some(card));
+        // Other scripts' digits: Arabic-Indic, its eastern form, mathematical bold.
+        for text in ["٤١١١ ١١١١ ١١١١ ١١١١", "۴۱۱۱ ۱۱۱۱ ۱۱۱۱ ۱۱۱۱", "𝟒𝟏𝟏𝟏 𝟏𝟏𝟏𝟏 𝟏𝟏𝟏𝟏 𝟏𝟏𝟏𝟏"] {
+            assert_eq!(typing_refused(&field, text), Some(card), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_quantity_a_postcode_and_search_terms_with_digits_are_still_typed() {
+        let field = named("search", "q");
+        // 8710103917137 was checked by hand to fail the Luhn check; the rest
+        // are far too short for a card, even with a code taken off.
+        for text in [
+            "1012 AB",
+            "3",
+            "iphone 15 128 gb",
+            "8710103917137",
+            "2024/12/06",
+            "10.5 x 20.5 cm",
+            "0612345678",
+            "1920x1080",
+            "1.000.000.000.000",
+            "2 x 250 g, 6 stuks",
+            "€ 1.299,00 - € 1.499,00",
+        ] {
+            assert_eq!(typing_refused(&field, text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_field_that_says_nothing_of_itself_is_not_typed_into() {
+        for kind in ["text", "number", "tel"] {
+            assert_eq!(typing_refused(&input(kind), "x"), Some(SAYS_NOTHING), "{kind}");
+        }
+        // Neither `off` nor what a page writes to defeat autofill says anything.
+        for token in ["off", "on", "nope", "false", "new-off", "section-x shipping"] {
+            assert_eq!(typing_refused(&autocompleting("text", token), "x"), Some(SAYS_NOTHING), "{token}");
+        }
+        // A search box says what it is by its type.
+        ok(input("search"), "kattenvoer");
+    }
+
+    #[test]
+    fn a_field_that_says_anything_of_itself_is_typed_into() {
+        ok(placeheld("text", "Quantity"), "2");
+        ok(Field { id: Some("quantity".into()), ..input("text") }, "2");
+        ok(Field { title: Some("Quantity".into()), ..input("text") }, "2");
+        ok(autocompleting("text", "postal-code"), "1012 AB");
     }
 }

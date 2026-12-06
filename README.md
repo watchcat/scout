@@ -866,7 +866,7 @@ docker compose logs -f      # what the bot is doing right now
 scripts/deploy.sh           # compose: test, build, drain, hand over
 scripts/deploy-k3s.sh       # production: build on the node, apply, wait
 scripts/deploy-k3s.sh --dry-run # show the plan, change nothing
-scripts/check-render-chromium.sh # the renderer's live tests, against the image's Chromium
+scripts/check-render-chromium.sh # the renderer's live tests and the sessions' tests, against the image's Chromium
 scripts/check-browser-fence.sh <tag> # the browser pod's fence, proved from inside it (the deploy runs it)
 python3 scripts/build-airports.py airports.csv # the airport names the trip page shows, from OurAirports
 ```

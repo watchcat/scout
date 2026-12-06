@@ -21,6 +21,9 @@ tracing = "0.1"
 # without a subscriber nobody reads that.
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
+# For `probe session`, which asks this server for a session as Scout will:
+# scout-core's own client, at its version and with nothing it has not.
+reqwest = { version = "0.13", features = ["json"] }
 # A session's profile directory, made under a name nothing else has.
 # `chrome::Profile` is what removes it.
 tempfile = "3"

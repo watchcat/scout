@@ -10,8 +10,16 @@
 # Chromium that production runs (the `render-check` stage of the Dockerfile)
 # and runs them there.
 #
+# The sessions (`crates/scout-browser`) rest on a Chrome in the same way,
+# and their tests run on a laptop against the laptop's too. They are run
+# here after the renderer's, held as `deploy/k8s/browser.yaml` holds the
+# browser pod: its user, no capability, no new privilege, a root that cannot
+# be written, and the runtime's default seccomp profile, which is what
+# decides whether a session's Chrome starts in the pod at all.
+#
 #   scripts/check-render-chromium.sh                  here, with docker
 #   scripts/check-render-chromium.sh --on-node        on the node a deploy builds on
+#   ... --sessions                                    the sessions' tests alone
 #   ... --walled https://shop.example/a-page          then one render of a page
 #                                                     behind a challenge, printed
 #
@@ -33,11 +41,13 @@ cd "$(dirname "$0")/.."
 
 on_node=0
 walled=
+sessions_only=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --on-node) on_node=1 ;;
         --walled) walled="${2:?--walled wants an address}"; shift ;;
-        *) echo "usage: $0 [--on-node] [--walled <url>]" >&2; exit 2 ;;
+        --sessions) sessions_only=1 ;;
+        *) echo "usage: $0 [--on-node] [--sessions] [--walled <url>]" >&2; exit 2 ;;
     esac
     shift
 done
@@ -63,7 +73,9 @@ if [ "$on_node" -eq 1 ]; then
     git archive HEAD | on_the_node "rm -rf $there && mkdir -p $there && tar -x -C $there"
     pod=$(on_the_node "kubectl -n scout exec deployment/scout -- chromium --version 2>/dev/null" | tr -d "'" || true)
     [ -n "$pod" ] || echo "(the pod could not be asked which Chromium it runs)"
-    on_the_node "cd $there && SCOUT_POD_CHROMIUM='$pod' sh scripts/check-render-chromium.sh ${walled:+--walled '$walled'}"
+    sessions=
+    [ "$sessions_only" -eq 0 ] || sessions=--sessions
+    on_the_node "cd $there && SCOUT_POD_CHROMIUM='$pod' sh scripts/check-render-chromium.sh $sessions ${walled:+--walled '$walled'}"
     exit 0
 fi
 
@@ -82,11 +94,23 @@ fi
 # it takes root and NET_ADMIN, inside the container and nowhere else; the
 # tests then run as the image's user, as the bot does.
 link_local=169.254.77.7
-echo "==> The renderer's live tests"
-docker run --rm --cap-add NET_ADMIN --user root "$image" sh -c "
-    ip addr add $link_local/32 dev lo &&
-    exec runuser -u scout -- env HOME=/home/scout SCOUT_PROBE_UDP_ADDRS=$link_local \
-        scout-core-tests --ignored --nocapture --test-threads=1 tools::browser::live:: --skip renders_a_walled_page"
+if [ "$sessions_only" -eq 0 ]; then
+    echo "==> The renderer's live tests"
+    docker run --rm --cap-add NET_ADMIN --user root "$image" sh -c "
+        ip addr add $link_local/32 dev lo &&
+        exec runuser -u scout -- env HOME=/home/scout SCOUT_PROBE_UDP_ADDRS=$link_local \
+            scout-core-tests --ignored --nocapture --test-threads=1 tools::browser::live:: --skip renders_a_walled_page"
+fi
+
+# Held as the browser pod is. A Chrome that is not there fails each test
+# that wanted one, where on a laptop it would be skipped. The one test
+# skipped looks for the crate's own files beside it, and here there is
+# only the binary.
+echo "==> The sessions' tests, held as the pod holds a session"
+docker run --rm --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --read-only \
+    --tmpfs /tmp:exec,size=512m --tmpfs /home/scout:size=64m --memory 1536m \
+    -e HOME=/home/scout -e SCOUT_REQUIRE_CHROME=1 "$image" \
+    scout-browser-tests --test-threads=4 --skip a_chrome_is_named_by_where_it_is
 
 if [ -n "$walled" ]; then
     echo "==> One page behind a challenge"

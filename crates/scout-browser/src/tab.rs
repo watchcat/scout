@@ -98,10 +98,7 @@ impl Chrome {
 /// not a browser's page about a connection that failed. A test's own
 /// server is the one address the guard would refuse that passes here.
 async fn guard_allows(reaching: Option<SocketAddr>, url: &Url) -> bool {
-    let is_the_tests_own = reaching.is_some_and(|server| {
-        url.host_str() == Some(server.ip().to_string().as_str()) && url.port_or_known_default() == Some(server.port())
-    });
-    is_the_tests_own || Guard::PUBLIC_ONLY.check(url).await.is_ok()
+    crate::chrome::is_the_tests_own(reaching, url) || Guard::PUBLIC_ONLY.check(url).await.is_ok()
 }
 
 impl Browser for Chrome {
@@ -850,8 +847,35 @@ async fn watch(pipe: Arc<Pipe>, mut said: mpsc::UnboundedReceiver<Event>, shared
                     // while held, the opener's own press was never
                     // answered). So it is let run with every request of its
                     // own held and failed above, and then closed.
+                    //
+                    // And with no network at all, set before it runs. A
+                    // review held such a window open for a second and a
+                    // half and 4 of 12 fetched their address all the same,
+                    // where set offline first none of 12 did: failing its
+                    // requests is a race with the window's start, and this
+                    // is not. Measured again 2026-12-06 on Chrome 158,
+                    // twelve windows each, held as long: with neither, all
+                    // twelve fetched; with either alone, none. Both, since
+                    // each was seen to hold on a Chrome the other was not.
+                    // (Blocking every address for the window,
+                    // `Network.setBlockedURLs`, was tried in its place the
+                    // same day and stopped none of twelve.)
+                    //
+                    // What it costs: the page that opened the window is
+                    // told it is offline until the window is closed, and
+                    // then that it is back (a review measured both events
+                    // there, and its own requests going through all the
+                    // while). A page that says so on its face does so for
+                    // that moment.
+                    let offline = json!({ "offline": true, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 });
+                    if let Err(e) = pipe.call("Network.emulateNetworkConditions", offline, theirs).await {
+                        // Its requests are still failed, below.
+                        tracing::warn!("another window was not set offline before it ran: {e:?}");
+                    }
                     let _ = pipe.call("Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }] }), theirs).await;
                     let _ = pipe.call("Runtime.runIfWaitingForDebugger", json!({}), theirs).await;
+                    #[cfg(test)]
+                    tokio::time::sleep(Duration::from_millis(tests::WINDOW_HELD_MS.load(std::sync::atomic::Ordering::Relaxed))).await;
                     let _ = pipe.call("Target.closeTarget", json!({ "targetId": born["targetId"] }), None).await;
                 }
             }
@@ -1241,6 +1265,40 @@ mod tests {
         let done = press(&mut tab, 2).await;
         assert_eq!(done.refused, ["the page asked for a file, and a session uploads nothing"]);
         assert_eq!(done.seen.title, "Home");
+        tab.close().await;
+    }
+
+    /// How long `watch` keeps another window open before closing it, for
+    /// the one test that wants to know what such a window does with time
+    /// on its hands. Nothing outside a test holds one open.
+    pub(super) static WINDOW_HELD_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    #[tokio::test]
+    async fn another_window_left_open_a_while_still_fetches_nothing() {
+        let _one_of_few = testing::gate().await;
+        let pages = Pages::serve(&[
+            home(r#"<button onclick="window.open('/popup')">in a window of its own</button>"#),
+            ("/popup", html(r#"<!doctype html><title>Popup</title><img src="/popup.png"><script>fetch('/popup.json')</script>"#)),
+        ])
+        .await;
+        let Some((mut tab, _)) = open(&pages, "/").await else { return };
+        // Every other test's windows are held as long while this one runs,
+        // which costs them the wait and changes nothing they look at.
+        WINDOW_HELD_MS.store(1500, std::sync::atomic::Ordering::Relaxed);
+        let mut done = press(&mut tab, 1).await;
+        let mut refused = std::mem::take(&mut done.refused);
+        for _ in 0..40 {
+            if !refused.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            refused.append(&mut act(&mut tab, Action::Read { more: false }).await.refused);
+        }
+        // Past the hold, so that what the window would fetch it has had the time to.
+        tokio::time::sleep(Duration::from_millis(1700)).await;
+        WINDOW_HELD_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(refused, ["the page tried to open another window, and a session has one page"]);
+        assert!(pages.asked().iter().all(|line| !line.contains("/popup")), "{:?}", pages.asked());
         tab.close().await;
     }
 
@@ -2066,6 +2124,59 @@ mod tests {
         let done = act(&mut tab, choose(1, "Duitsland")).await;
         assert_eq!(done.refused, [Refused::LeavesShop.why()]);
         assert_eq!((done.seen.title.as_str(), done.seen.url.as_str()), ("Home", pages.url("/").as_str()));
+        tab.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_shop_is_its_every_host_and_no_other_shops() {
+        let _one_of_few = testing::gate().await;
+        // By name, since a shop is told by the domain it registered and an
+        // address made of numbers has none: the test's server is every
+        // name under `.test` to this Chrome (`chrome::TEST_NAMES`).
+        let pages = Pages::serve(&[
+            home(
+                r#"<a id="m">the mobile site</a> <a id="o">another shop</a>
+                   <script>
+                     const at = host => `http://${host}:${location.port}`
+                     document.getElementById('m').href = at('m.shop.test') + '/next'
+                     document.getElementById('o').href = at('www.other.test') + '/elsewhere'
+                   </script>"#,
+            ),
+            page("/next", "Next"),
+            page("/elsewhere", "Elsewhere"),
+        ])
+        .await;
+        let chrome = Chrome::reaching(match testing::chrome_or_skip() {
+            Some(chrome) => chrome,
+            None => return,
+        }, pages.addr);
+        let home = pages.named("www.shop.test", "/");
+        let url = Url::parse(&home).unwrap();
+        let shop = Shop::of(&url).unwrap();
+        assert_eq!(shop.site(), "shop.test");
+        let (mut tab, first) = chrome.open(&shop, &url).await.expect("the session opens");
+        assert_eq!((first.seen.title.as_str(), first.seen.url.as_str()), ("Home", home.as_str()));
+
+        // Another host of the same shop is the same shop.
+        let done = press(&mut tab, 1).await;
+        assert_eq!(done.refused, NOTHING);
+        assert_eq!((done.seen.title.as_str(), done.seen.url.as_str()), ("Next", pages.named("m.shop.test", "/next").as_str()));
+        // And back from it is back in the shop.
+        let done = act(&mut tab, Action::Back).await;
+        assert_eq!((done.refused, done.seen.url.as_str()), (NOTHING, home.as_str()));
+
+        // Another shop's is not, pressed or named, and is never asked for.
+        let done = press(&mut tab, 2).await;
+        assert_eq!(done.refused, [Refused::LeavesShop.why()]);
+        assert_eq!(done.seen.url, home);
+        let done = act(&mut tab, Action::Open { url: pages.named("www.other.test", "/elsewhere") }).await;
+        assert_eq!(done.refused, [Refused::LeavesShop.why()]);
+        assert_eq!(done.seen.url, home);
+        assert!(!pages.was_asked("/elsewhere"), "{:?}", pages.asked());
+
+        // Named, the shop's other host is opened like any page of it.
+        let done = act(&mut tab, Action::Open { url: pages.named("m.shop.test", "/next") }).await;
+        assert_eq!((done.refused, done.seen.title.as_str()), (NOTHING, "Next"));
         tab.close().await;
     }
 

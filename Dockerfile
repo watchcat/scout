@@ -83,9 +83,11 @@ ENV SCOUT_CHROME=/usr/bin/chromium
 # a build with no `--target` makes the last stage of this file and what that
 # stage is built from, which these two are not.
 FROM builder AS render-tests
-# One of the crate's tests reads the README, which the build above has no
-# use for.
+# One of the crate's tests reads the README and another the example of the
+# routes' file, which the build above has no use for. (The second came with
+# the LLM gateway, and until it was copied here this stage did not build.)
 COPY README.md ./
+COPY deploy/llm.example.toml ./deploy/llm.example.toml
 # `--release`, to use what the build above has already compiled: DuckDB is
 # not built a second time, only what the tests' own dependencies change.
 #
@@ -96,17 +98,24 @@ COPY README.md ./
 # would not be compiled, and that build's tests would run under its name.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/app/target,sharing=locked \
-    find crates README.md -type f -exec touch {} + \
+    find crates README.md deploy -type f -exec touch {} + \
     && cargo test --release --no-run --lib -p scout-core --message-format=json-render-diagnostics > /tmp/tests.json \
-    && cp "$(sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' /tmp/tests.json | tail -1)" /scout-core-tests
+    && cp "$(sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' /tmp/tests.json | tail -1)" /scout-core-tests \
+    && cargo test --release --no-run --lib -p scout-browser --message-format=json-render-diagnostics > /tmp/sessions.json \
+    && cp "$(sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' /tmp/sessions.json | tail -1)" /scout-browser-tests
 
 FROM runtime-base AS render-check
 # `ip`, with which the script gives the container a link-local address for a
-# test's page to aim at.
+# test's page to aim at, and `ps`, by which two of the sessions' tests see
+# that what a Chrome started went with it.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends iproute2 \
+    && apt-get install -y --no-install-recommends iproute2 procps \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=render-tests /scout-core-tests /usr/local/bin/scout-core-tests
+# The sessions' own tests (`crates/scout-browser`), which drive a Chrome on
+# pages they serve themselves: the same script runs them here as the pod
+# would run a session.
+COPY --from=render-tests /scout-browser-tests /usr/local/bin/scout-browser-tests
 USER scout
 WORKDIR /tmp
 ENTRYPOINT ["/usr/bin/tini", "--"]

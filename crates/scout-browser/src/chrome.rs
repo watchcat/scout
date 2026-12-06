@@ -30,8 +30,13 @@ use std::path::{Path, PathBuf};
 ///   ready beforehand (the same test run). With it the addresses are
 ///   fetched when they are gone to and not before. The review measured
 ///   `Page.setPrerenderingAllowed(false)` not to stop it.
-pub(crate) const PREFERENCES: &str =
-    r#"{"webrtc":{"ip_handling_policy":"disable_non_proxied_udp"},"net":{"network_prediction_options":2}}"#;
+/// - `browser.enable_spellchecking`, off: a session's every start is a new
+///   profile's first, and with spelling on Debian's Chromium asks its maker
+///   for a dictionary at each (the render's measurement, 2026-11-22 on
+///   Chromium 156: `redirector.gvt1.com` in 36 of 37 starts, and in none of
+///   32 with this). What a session types is a postcode, a quantity and a
+///   search term, and nobody reads the red line under them.
+pub(crate) const PREFERENCES: &str = r#"{"webrtc":{"ip_handling_policy":"disable_non_proxied_udp"},"net":{"network_prediction_options":2},"browser":{"enable_spellchecking":false}}"#;
 
 /// A session's profile: a directory of its own, gone when the session is.
 ///
@@ -142,6 +147,11 @@ fn chrome_from(named: Option<String>) -> Option<PathBuf> {
 /// Chrome's command line for one session behind the guard's proxy on
 /// `proxy`. `reaching` is one socket Chrome may dial directly, for a test's
 /// own page server on loopback; a session outside a test has none.
+///
+/// With it, every name under [`TEST_NAMES`] is that server too, so that a
+/// test can go from one host of a shop to another and to another shop's:
+/// a shop is told by its registrable domain, and an address made of
+/// numbers has none.
 pub(crate) fn chrome_args(profile: &Path, proxy: u16, reaching: Option<SocketAddr>) -> Vec<String> {
     // What the render sends and nothing more: no flag here hides that the
     // browser is driven. A shop that refuses a driven browser is a shop a
@@ -158,10 +168,13 @@ pub(crate) fn chrome_args(profile: &Path, proxy: u16, reaching: Option<SocketAdd
     // 127.0.0.1 on another port, and port A asked for as `localhost`, both
     // went to the proxy.
     let bypass = match reaching {
-        Some(socket) => format!("--proxy-bypass-list=<-loopback>;{socket}"),
+        Some(socket) => format!("--proxy-bypass-list=<-loopback>;{socket};*{TEST_NAMES}:{}", socket.port()),
         None => "--proxy-bypass-list=<-loopback>".to_string(),
     };
-    vec![
+    // Where a name under `TEST_NAMES` is, which only Chrome is told: the
+    // guard would look it up, find nothing, and refuse it.
+    let named = reaching.map(|socket| format!("--host-resolver-rules=MAP *{TEST_NAMES} {}", socket.ip()));
+    let mut args = vec![
         "--headless=new".into(),
         format!("--user-data-dir={}", profile.display()),
         format!("--user-agent={agent}"),
@@ -179,14 +192,49 @@ pub(crate) fn chrome_args(profile: &Path, proxy: u16, reaching: Option<SocketAdd
         // request with a refusal without this (measured 2026-11-20); the
         // flag is here so that the answer does not rest on the mode.
         "--deny-permission-prompts".into(),
+        // A Chrome asks its maker what time it is at every start, through
+        // the proxy. The render's measurement (2026-11-22):
+        // `clients2.google.com` in every start without this, on Debian's
+        // Chromium 156 and on Chrome 157, and in none with it. Chrome keeps
+        // the last `--disable-features` it is given, so anything else to
+        // be turned off this way goes into this one, after a comma.
+        "--disable-features=NetworkTimeServiceQuerying".into(),
+        // What a Chrome needs to run in the pod, as the render passes them:
+        // Debian's Chromium ships no setuid sandbox, the pod's seccomp
+        // profile refuses the calls its other sandbox is built from, and a
+        // container's /dev/shm is too small for it. The session's fences
+        // are the guard's proxy and the pod's network policy, neither of
+        // which is Chrome's own sandbox; what that gave up is a page that
+        // breaks out of its renderer finding itself the pod's user, in a
+        // pod that holds no key and reaches nothing but the public internet.
+        "--no-sandbox".into(),
+        "--disable-dev-shm-usage".into(),
         "--disable-gpu".into(),
         "--disable-extensions".into(),
         "--no-first-run".into(),
         "--window-size=1280,1024".into(),
         "--lang=nl-NL".into(),
         "--mute-audio".into(),
-        "about:blank".into(),
-    ]
+    ];
+    args.extend(named);
+    args.push("about:blank".into());
+    args
+}
+
+/// The names a test's page server answers to beside its address:
+/// `www.shop.test`, `m.shop.test`, `www.other.test`. The top-level name is
+/// kept for tests and is nobody's (RFC 2606), so nothing public is ever
+/// under it.
+pub(crate) const TEST_NAMES: &str = ".test";
+
+/// Whether `url` is a test's own page server: its socket, or a name under
+/// [`TEST_NAMES`] on its port. The one kind of address the guard would
+/// refuse that a session in a test may open.
+pub(crate) fn is_the_tests_own(reaching: Option<SocketAddr>, url: &url::Url) -> bool {
+    reaching.is_some_and(|server| {
+        let host = url.host_str().unwrap_or_default();
+        (host == server.ip().to_string() || host.ends_with(TEST_NAMES)) && url.port_or_known_default() == Some(server.port())
+    })
 }
 
 #[cfg(test)]
@@ -209,8 +257,22 @@ mod tests {
         let args = chrome_args(Path::new("/tmp/p"), 4321, Some(server));
         // The loopback rule first, then the one socket: every other port of
         // 127.0.0.1, and the same port by name, still goes to the guard.
-        assert!(args.contains(&"--proxy-bypass-list=<-loopback>;127.0.0.1:4000".to_string()), "{args:?}");
+        assert!(args.contains(&"--proxy-bypass-list=<-loopback>;127.0.0.1:4000;*.test:4000".to_string()), "{args:?}");
         assert!(args.contains(&"--proxy-server=socks5://127.0.0.1:4321".to_string()));
+        // And a name kept for tests is that server, on that port only.
+        assert!(args.contains(&"--host-resolver-rules=MAP *.test 127.0.0.1".to_string()), "{args:?}");
+        let own = |address: &str| is_the_tests_own(Some(server), &url::Url::parse(address).unwrap());
+        assert!(own("http://127.0.0.1:4000/") && own("http://www.shop.test:4000/p") && own("http://m.shop.test:4000/"));
+        assert!(!own("http://www.shop.test:4001/") && !own("http://www.shop.test/") && !own("http://127.0.0.1:4001/"));
+        assert!(!own("http://www.shop.example:4000/") && !own("http://test:4000/") && !own("http://shoptest:4000/"));
+    }
+
+    #[test]
+    fn a_session_outside_a_test_is_told_where_no_name_is() {
+        let args = chrome_args(Path::new("/tmp/p"), 4321, None);
+        assert!(!args.iter().any(|arg| arg.starts_with("--host-resolver-rules")), "{args:?}");
+        assert!(!is_the_tests_own(None, &url::Url::parse("http://www.shop.test/").unwrap()));
+        assert_eq!(args.last().map(String::as_str), Some("about:blank"));
     }
 
     #[test]
@@ -232,6 +294,29 @@ mod tests {
         let read: serde_json::Value = serde_json::from_str(&written).unwrap();
         assert_eq!(read["webrtc"]["ip_handling_policy"], "disable_non_proxied_udp");
         assert_eq!(read["net"]["network_prediction_options"], 2);
+    }
+
+    #[test]
+    fn the_profile_tells_chrome_to_spell_nothing_and_so_to_ask_for_no_dictionary() {
+        let read: serde_json::Value = serde_json::from_str(PREFERENCES).unwrap();
+        assert_eq!(read["browser"]["enable_spellchecking"], false);
+    }
+
+    #[test]
+    fn chrome_is_told_not_to_ask_its_maker_the_time() {
+        let args = chrome_args(Path::new("/tmp/p"), 4321, None);
+        assert!(args.contains(&"--disable-features=NetworkTimeServiceQuerying".to_string()), "{args:?}");
+        // Chrome takes the last `--disable-features` it is given and drops
+        // the rest, so there is one.
+        assert_eq!(args.iter().filter(|arg| arg.starts_with("--disable-features")).count(), 1);
+    }
+
+    #[test]
+    fn chrome_is_started_as_a_container_needs_it_started() {
+        // Without the first a Chrome in the pod does not start at all, and
+        // without the second it dies on a page of any size.
+        let args = chrome_args(Path::new("/tmp/p"), 4321, None);
+        assert!(args.contains(&"--no-sandbox".to_string()) && args.contains(&"--disable-dev-shm-usage".to_string()), "{args:?}");
     }
 
     #[test]

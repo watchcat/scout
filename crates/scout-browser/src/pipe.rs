@@ -447,7 +447,18 @@ mod tests {
         let Some(chrome) = testing::chrome_or_skip() else { return };
         let _one_of_few = testing::gate().await;
         let profile = tempfile::tempdir().unwrap();
-        let args = ["--headless=new".to_string(), format!("--user-data-dir={}", profile.path().display()), "about:blank".to_string()];
+        // With the two flags a container needs. Without them this was the
+        // one test of the crate that failed against the image's Chromium,
+        // held as the pod is held (2026-12-06, Debian's Chromium 156): the
+        // Chrome was gone before it answered, which is what a session's
+        // would have been there before `chrome_args` passed them.
+        let args = [
+            "--headless=new".to_string(),
+            format!("--user-data-dir={}", profile.path().display()),
+            "--no-sandbox".to_string(),
+            "--disable-dev-shm-usage".to_string(),
+            "about:blank".to_string(),
+        ];
         let (pipe, _said) = Pipe::start(&chrome, &args).unwrap();
 
         let version = pipe.call("Browser.getVersion", json!({}), None).await.unwrap();
@@ -492,9 +503,13 @@ mod tests {
     /// Whether `process` runs. One that was killed and is only still
     /// listed, until whoever inherited it takes note, does not.
     fn runs(process: u32) -> bool {
-        let listed = std::process::Command::new("ps").args(["-o", "stat=", "-p", &process.to_string()]).output().unwrap();
-        let state = String::from_utf8_lossy(&listed.stdout);
-        !state.trim().is_empty() && !state.trim().starts_with('Z')
+        // Its number is asked for beside its state, and is what says it is
+        // listed: the `ps` of macOS 27.2 prints a running process's state
+        // as blanks (seen 2026-12-06), which read as no process at all.
+        let listed = std::process::Command::new("ps").args(["-o", "pid=,stat=", "-p", &process.to_string()]).output().unwrap();
+        let said = String::from_utf8_lossy(&listed.stdout);
+        let mut said = said.split_whitespace();
+        said.next().is_some() && !said.next().is_some_and(|state| state.starts_with('Z'))
     }
 
     /// Whether `process` is gone within two seconds.

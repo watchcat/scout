@@ -74,17 +74,22 @@
 //!   of the `Host` a call names, and so `main.rs` refuses to listen beyond
 //!   loopback unless told what fences it. In the pod that is its network
 //!   policy, which lets in Scout's pod alone.
-//! - **Only Chrome 157 on macOS has run a session.** Not the image's
-//!   Chromium, and not in a container: the flags a container needs
-//!   (`--no-sandbox`, `--disable-dev-shm-usage`) are not passed, and the two
-//!   preferences in `chrome.rs` were measured on that one Chrome. The pod's
-//!   seccomp profile may well stop a sandboxed Chrome from starting there.
-//!   The render passes those flags, and `check-browser-fence.sh` renders a
-//!   page in the pod after every deploy.
-//! - **No session has opened a public page.** Every test serves its own on
-//!   loopback, past the proxy by a rule only a test can set. That the proxy
-//!   lets a public page through is known from the render, which starts
-//!   Chrome with the same two flags, and not from here.
+//! - **No session has run in the pod itself.** The crate's tests have run
+//!   against the image's Chromium, held as the pod holds a session: its
+//!   user, no capability, a root that cannot be written, the runtime's
+//!   default seccomp profile (`scripts/check-render-chromium.sh`,
+//!   2026-12-06, Debian's Chromium 156 in docker on a laptop; `--on-node`
+//!   runs the same on the node a deploy builds on, and has not been run).
+//!   A Chrome started there without `--no-sandbox` was gone before it
+//!   answered, so a session passes it, and `--disable-dev-shm-usage`, as
+//!   the render does. `check-browser-fence.sh` opens a session in the pod
+//!   after every deploy and says whether it did; it fails nothing until
+//!   something calls one.
+//! - **One session has opened a public page**, by hand:
+//!   `scout-browser probe session https://example.com/` against a server
+//!   on a laptop (2026-12-06, Chrome 158). Every test serves its own pages
+//!   on loopback, by address or by a name under `.test`, past the proxy by
+//!   a rule only a test can set.
 //! - **A stop lets calls under way finish, and then drops the sessions.** A
 //!   `SIGTERM`, which is what a pod is sent, or a Ctrl-C starts a graceful
 //!   shutdown; what closes a session's Chrome then is its being dropped.
@@ -121,7 +126,24 @@
 //!   judged by its shape as well, which does not depend on them.
 //! - **Chrome talks to its maker.** A fresh profile asked a proxy for seven
 //!   of Google's hosts in twenty seconds (measured 2026-11-20, Chrome 157),
-//!   and the five flags tried against that removed two of them.
+//!   and the five flags tried against that removed two of them. The time
+//!   and a spelling dictionary are no longer asked for, by the switch and
+//!   the preference the render measured (`chrome.rs`); neither was
+//!   measured through a session. What the render's Chrome still asks is
+//!   what a session's does.
+//! - **What is typed can be moved by the page.** A field is judged, and
+//!   then typed into; the page's own script can copy what arrived into
+//!   another field, or send it anywhere on the shop's own site. Accepted:
+//!   what a session types is judged by its shape whatever the field, it
+//!   holds a brief and nothing of the person's, and a page's script could
+//!   as well have asked for the same text itself. A field that says
+//!   nothing of what it is for is no longer typed into (`typing.rs`).
+//! - **A window a page opens is held three ways and closed.** Attached to
+//!   at birth, set offline, its requests failed, then closed (`tab.rs`).
+//!   Each of the last two alone was measured holding on Chrome 158, and
+//!   the two together on the image's Chromium 156; a review saw the
+//!   failing alone let 4 of 12 through on Chrome 157. The page that
+//!   opened the window is told it is offline until the window is closed.
 
 pub mod address;
 pub mod chrome;

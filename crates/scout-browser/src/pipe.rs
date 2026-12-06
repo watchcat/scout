@@ -49,6 +49,19 @@ pub struct Event {
     pub session: Option<String>,
 }
 
+/// Set to anything but nothing, and a Chrome's own error output goes where
+/// this process's does. Unset, it goes nowhere, as it always did: a Chrome
+/// says a great deal as it runs and little of it is about the page.
+///
+/// For the one question nothing else answers. On the node, 62 of 62 Chromes
+/// "went away" before their first answer (2026-12-06) and nothing here could
+/// say why, because what Chrome said of it was thrown away.
+pub const CHROME_IS_HEARD: &str = "SCOUT_CHROME_SAYS";
+
+fn chrome_is_heard(set: Option<&std::ffi::OsStr>) -> bool {
+    set.is_some_and(|value| !value.is_empty())
+}
+
 type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CallError>>>>>;
 
 /// One Chrome and the pipe to it. Dropping it kills the Chrome.
@@ -79,7 +92,7 @@ impl Pipe {
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if chrome_is_heard(std::env::var_os(CHROME_IS_HEARD).as_deref()) { Stdio::inherit() } else { Stdio::null() })
             // A process group of its own, which its helpers are born into
             // and which `kill_all` signals as one.
             .process_group(0)
@@ -489,6 +502,17 @@ mod tests {
     }
 
     /// The process `program` wrote down, once it has.
+    #[test]
+    fn a_chrome_is_heard_only_when_it_is_asked_for() {
+        use std::ffi::OsStr;
+        assert!(!chrome_is_heard(None));
+        assert!(!chrome_is_heard(Some(OsStr::new(""))), "set to nothing is not asking");
+        assert!(chrome_is_heard(Some(OsStr::new("1"))));
+        let src = include_str!("pipe.rs");
+        let src = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert!(src.contains("Stdio::inherit() } else { Stdio::null() }"), "and unasked it goes nowhere");
+    }
+
     async fn started_by(program: &Path) -> u32 {
         let written = program.with_extension("started");
         for _ in 0..200 {

@@ -107,10 +107,20 @@ fi
 # skipped looks for the crate's own files beside it, and here there is
 # only the binary.
 echo "==> The sessions' tests, held as the pod holds a session"
-docker run --rm --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --read-only \
-    --tmpfs /tmp:exec,size=512m --tmpfs /home/scout:size=64m --memory 1536m \
-    -e HOME=/home/scout -e SCOUT_REQUIRE_CHROME=1 "$image" \
-    scout-browser-tests --test-threads=4 --skip a_chrome_is_named_by_where_it_is
+held() {
+    docker run --rm --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --read-only \
+        --tmpfs /tmp:exec,size=512m --tmpfs /home/scout:size=64m --memory 1536m \
+        -e HOME=/home/scout -e SCOUT_REQUIRE_CHROME=1 "$@"
+}
+if ! held "$image" scout-browser-tests --test-threads=4 --skip a_chrome_is_named_by_where_it_is; then
+    # A Chrome's error output is thrown away unless it is asked for, and
+    # "the browser went away" is all a test can say of one that never
+    # started. The plainest test that starts one is run again, heard.
+    echo "==> What a Chrome says for itself as it starts, held the same way"
+    held -e SCOUT_CHROME_SAYS=1 "$image" scout-browser-tests --nocapture --exact \
+        pipe::tests::chrome_answers_over_the_pipe_and_opens_no_port 2>&1 | head -n 120 || true
+    exit 1
+fi
 
 if [ -n "$walled" ]; then
     echo "==> One page behind a challenge"

@@ -424,8 +424,21 @@ pub async fn extract(core: &Core, text: &str) -> anyhow::Result<Vec<Extraction>>
         "Today is {today}. A date stated without a year is its next occurrence from today, never a past one.\n\n\
          Forwarded email follows.\n\n---\n{text}\n---\n\nThe JSON object:"
     );
-    let answer = crate::agent::side_call(&core.deps, crate::agent::SIDE_EXTRACT, EXTRACT_BUDGET, EXTRACT_PREAMBLE, prompt).await?;
-    Extraction::parse_many(&answer)
+    // Kept for the retries of this mail, and only when a booking was
+    // found: a file sent again after "nothing in it" is asked again.
+    crate::agent::side_call_with(
+        &core.deps.gateway,
+        core.deps.metrics,
+        crate::agent::SIDE_EXTRACT,
+        EXTRACT_BUDGET,
+        EXTRACT_PREAMBLE,
+        prompt,
+        |answer| {
+            let found = Extraction::parse_many(answer)?;
+            Ok(if found.iter().any(|e| e.booking) { crate::agent::Read::Keep(found) } else { crate::agent::Read::Once(found) })
+        },
+    )
+    .await
 }
 
 /// How far in the past a booking may be dated and still be what it says:
@@ -3418,8 +3431,16 @@ mod tests {
             core.store().insert_attachment(mail, name, "application/pdf", Some(b"%PDF-more"), None).unwrap();
         }
 
-        // Two pages a file, three files, a budget of three pages.
-        let read = read_unread_pdfs(&core, mail, |_| async { vec![b"p1".to_vec(), b"p2".to_vec()] }).await.unwrap();
+        // Two pages a file, three files, a budget of three pages. Each
+        // file's pages are its own: the same page twice is read once, from
+        // the answer kept of it, and would not reach the model again.
+        let drawn = std::sync::atomic::AtomicUsize::new(0);
+        let read = read_unread_pdfs(&core, mail, |_| {
+            let file = drawn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move { vec![format!("file {file} p1").into_bytes(), format!("file {file} p2").into_bytes()] }
+        })
+        .await
+        .unwrap();
 
         assert_eq!(llm.received_requests().await.unwrap().len(), PAGES_READ);
         assert_eq!(read, 2, "the first file whole, one page of the second, and the third not drawn");

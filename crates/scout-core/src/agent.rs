@@ -231,16 +231,50 @@ pub const SIDE_PAGE: &str = "page";
 /// PDF's page read from its picture.
 pub const SIDE_DELIVERY: &str = "delivery";
 
-/// One tool-less side call: `preamble` and `prompt` to the side model,
-/// bounded by `budget`, timed and counted under `call` for the trial of
-/// a second provider — `/metrics` carries its tokens (reasoning apart),
-/// its time and how it ended, by model, so two providers' numbers sit
-/// beside each other. The agent is built here, on `d.side`, so no site
-/// can drift back to the main model and have its numbers counted under
-/// the other's name. The answer comes back with its reasoning stripped;
-/// one that was all reasoning — the pattern `text.rs` describes — ends as
-/// `empty`, not `ok`: a model that thinks and says nothing answered in
-/// budget and failed the call, and the trial has to see that.
+/// What a side call's caller read in an answer, and whether the answer
+/// is worth keeping for the next time the same question is asked.
+pub(crate) enum Read<T> {
+    /// Read, and good for as long as this call's answers are kept.
+    Keep(T),
+    /// Read, and to be asked again next time: nothing was found in it.
+    Once(T),
+}
+
+impl<T> Read<T> {
+    fn into_inner(self) -> T {
+        match self {
+            Read::Keep(value) | Read::Once(value) => value,
+        }
+    }
+}
+
+/// The model answered and its caller could not read the answer. Worded as
+/// the reader worded it, and holding what the model said, so a caller can
+/// tell this from a model that gave no answer.
+#[derive(Debug)]
+pub(crate) struct Unread {
+    pub answer: String,
+    pub why: anyhow::Error,
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.why.fmt(f)
+    }
+}
+
+impl std::error::Error for Unread {}
+
+/// One tool-less side call: `preamble` and `prompt` to the model of
+/// `call`'s role, bounded by `budget`. The gateway times and counts it;
+/// `/metrics` carries its tokens (reasoning apart), its time and how it
+/// ended, by model. The answer comes back with its reasoning stripped;
+/// one that was all reasoning — the pattern `text.rs` describes — is an
+/// error here and `empty` on the page.
+///
+/// An answer to `page` or `photo` is kept and given again to the same
+/// question (`llm::answers`); any answer that says something is worth
+/// keeping.
 pub(crate) async fn side_call(
     d: &AgentDeps,
     call: &'static str,
@@ -248,39 +282,67 @@ pub(crate) async fn side_call(
     preamble: &str,
     prompt: impl Into<rig::completion::Message> + Send,
 ) -> Result<String> {
-    side_call_with(&d.gateway, d.metrics, call, budget, preamble, prompt).await
+    side_call_with(&d.gateway, d.metrics, call, budget, preamble, prompt, |answer| Ok(Read::Keep(answer.to_string()))).await
 }
 
-/// `side_call` for a caller that cannot hold the deps: a rig tool owns its
-/// fields, and `AgentDeps` is only ever borrowed. Such a caller keeps the
-/// gateway and the metrics and asks through this. The gateway times and
-/// counts the call under `call`'s role; what is left here is the budget
-/// and the answer's reasoning.
-pub(crate) async fn side_call_with(
+/// `side_call` for a caller that reads the answer into something, or that
+/// cannot hold the deps: a rig tool owns its fields, and `AgentDeps` is
+/// only ever borrowed.
+///
+/// `read` turns the answer into what the caller wanted. For a call whose
+/// answers are kept, a kept answer is handed to `read` and the model is
+/// not asked; a kept answer `read` refuses is dropped and the model asked
+/// after all. A new answer is kept only when `read` says `Keep`: what a
+/// caller could not read, or found nothing in, is asked again next time.
+/// An answer `read` refuses comes back as `Unread`.
+pub(crate) async fn side_call_with<T>(
     gateway: &std::sync::Arc<crate::llm::Gateway>,
     metrics: &'static crate::metrics::Metrics,
     call: &'static str,
     budget: std::time::Duration,
     preamble: &str,
     prompt: impl Into<rig::completion::Message> + Send,
-) -> Result<String> {
+    read: impl Fn(&str) -> Result<Read<T>> + Send + Sync,
+) -> Result<T> {
     use rig::completion::Prompt;
     let role = crate::llm::Role::named(call).expect("a side call's name is one of the roles");
+    let ctx = crate::llm::Ctx::bare(metrics);
+    let prompt: rig::completion::Message = prompt.into();
+    let key = gateway.answer_key(role, preamble, &prompt);
+    if let Some(key) = &key {
+        if let Some(kept) = gateway.stored_answer(role, &ctx, key).await {
+            match read(&kept) {
+                Ok(read) => return Ok(read.into_inner()),
+                // Kept by a build that read answers differently.
+                Err(_) => gateway.drop_answer(role, &ctx, key).await,
+            }
+        }
+    }
     // The budget covers every try on every target together: the gateway
     // starts none it cannot finish, and the timeout below is the backstop.
-    let model = gateway.model(role, crate::llm::Ctx::bare(metrics)).until(std::time::Instant::now() + budget);
+    let model = gateway.model(role, ctx.clone()).until(std::time::Instant::now() + budget);
+    let asked = model.clone();
     let agent = rig::agent::AgentBuilder::new(model).preamble(preamble).build();
-    match tokio::time::timeout(budget, agent.prompt(prompt)).await {
+    let text = match tokio::time::timeout(budget, agent.prompt(prompt)).await {
         Ok(Ok(answer)) => {
             let text = crate::text::strip_thinking(&answer);
             if text.trim().is_empty() {
-                Err(anyhow::anyhow!("the model answered with nothing besides thinking"))
-            } else {
-                Ok(text)
+                return Err(anyhow::anyhow!("the model answered with nothing besides thinking"));
             }
+            text
         }
-        Ok(Err(e)) => Err(e.into()),
-        Err(_) => Err(anyhow::anyhow!("the model did not answer in time")),
+        Ok(Err(e)) => return Err(e.into()),
+        Err(_) => return Err(anyhow::anyhow!("the model did not answer in time")),
+    };
+    match read(&text) {
+        Ok(Read::Keep(value)) => {
+            if let (Some(key), Some(by)) = (&key, asked.answered()) {
+                gateway.keep_answer(role, &ctx, key, &text, by).await;
+            }
+            Ok(value)
+        }
+        Ok(Read::Once(value)) => Ok(value),
+        Err(why) => Err(Unread { answer: text, why }.into()),
     }
 }
 
@@ -962,9 +1024,11 @@ default = "standard"
         let gateway = crate::llm::Gateway::for_tests(&side.uri(), "side-model");
         let metrics: &'static crate::metrics::Metrics = Box::leak(Box::default());
 
-        let answer = side_call_with(&gateway, metrics, SIDE_DELIVERY, TITLE_BUDGET, "One JSON object.", "Shop: shop.example")
-            .await
-            .unwrap();
+        let answer = side_call_with(&gateway, metrics, SIDE_DELIVERY, TITLE_BUDGET, "One JSON object.", "Shop: shop.example", |said| {
+            Ok(Read::Keep(said.to_string()))
+        })
+        .await
+        .unwrap();
 
         assert_eq!(answer, "{\"delivers\": true}", "the reasoning is stripped, as for any side call");
         let asked = side.received_requests().await.unwrap();

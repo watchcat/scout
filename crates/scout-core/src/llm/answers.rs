@@ -234,7 +234,7 @@ mod tests {
     async fn only_a_kept_role_with_a_store_has_a_key() {
         let (db, _dir) = store();
         let a = target("a", Scripted::new(&[Say::Text("ok")]));
-        let with = gateway_over(&[a.clone()], Some(db));
+        let with = gateway_over(std::slice::from_ref(&a), Some(db));
         let without = gateway_over(&[a], None);
 
         assert_eq!(with.answer_key(Role::Page, "p", &text("x")), key(Role::Page, "standard", "p", &text("x")));
@@ -306,5 +306,161 @@ mod tests {
 
         assert_eq!(gateway.stored_answer(Role::Extract, &ctx, &key).await, None);
         assert!(counts.render().contains("scout_model_answer_cache_total{call=\"extract\",outcome=\"dropped\"} 1\n"));
+    }
+
+    use crate::agent::{side_call_with, Read, Unread, SIDE_PAGE, SIDE_TITLE};
+
+    const BUDGET: Duration = Duration::from_secs(5);
+
+    fn whole(answer: &str) -> anyhow::Result<Read<String>> {
+        Ok(Read::Keep(answer.to_string()))
+    }
+
+    #[tokio::test]
+    async fn the_same_page_read_twice_asks_the_model_once() {
+        let (db, _dir) = store();
+        let a = Scripted::new(&[Say::Text("<think>a voucher</think>Hotel Mashuk")]);
+        let gateway = gateway_over(&[target("a", a.clone())], Some(db.clone()));
+        let counts = metrics();
+
+        let first = side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "Write out the text.", "page one", whole).await.unwrap();
+        let second = side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "Write out the text.", "page one", whole).await.unwrap();
+
+        assert_eq!((first.as_str(), second.as_str()), ("Hotel Mashuk", "Hotel Mashuk"), "kept without its reasoning");
+        assert_eq!(a.times_asked(), 1);
+        let rows = db.model_calls().unwrap();
+        assert_eq!(rows.iter().map(|r| r.outcome.as_str()).collect::<Vec<_>>(), vec!["ok", "cached"]);
+        assert_eq!(rows[1].tokens_saved, 12, "the 10 in and 2 out the first call spent");
+    }
+
+    #[tokio::test]
+    async fn another_page_or_another_preamble_is_another_question() {
+        let (db, _dir) = store();
+        let a = Scripted::new(&[]);
+        let gateway = gateway_over(&[target("a", a.clone())], Some(db));
+        let counts = metrics();
+
+        side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "Write out the text.", "page one", whole).await.unwrap();
+        side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "Write out the text.", "page two", whole).await.unwrap();
+        side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "Write it all out.", "page one", whole).await.unwrap();
+
+        assert_eq!(a.times_asked(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_title_is_asked_for_every_time() {
+        let (db, _dir) = store();
+        let a = Scripted::new(&[]);
+        let gateway = gateway_over(&[target("a", a.clone())], Some(db));
+        let counts = metrics();
+
+        side_call_with(&gateway, counts, SIDE_TITLE, BUDGET, "Name it.", "a thread", whole).await.unwrap();
+        side_call_with(&gateway, counts, SIDE_TITLE, BUDGET, "Name it.", "a thread", whole).await.unwrap();
+
+        assert_eq!(a.times_asked(), 2);
+        assert!(!counts.render().contains("scout_model_answer_cache_total{call=\"title\""), "not even looked for");
+    }
+
+    #[tokio::test]
+    async fn with_nowhere_to_keep_it_every_call_asks() {
+        let a = Scripted::new(&[]);
+        let gateway = gateway_over(&[target("a", a.clone())], None);
+        let counts = metrics();
+
+        side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", whole).await.unwrap();
+        side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", whole).await.unwrap();
+
+        assert_eq!(a.times_asked(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_answer_its_caller_could_not_read_comes_back_as_it_was_said_and_is_asked_again() {
+        let (db, _dir) = store();
+        let a = Scripted::new(&[Say::Text("I could not find a table."), Say::Text("{\"ok\":true}")]);
+        let gateway = gateway_over(&[target("a", a.clone())], Some(db));
+        let counts = metrics();
+        let json = |answer: &str| -> anyhow::Result<Read<serde_json::Value>> { Ok(Read::Keep(serde_json::from_str(answer)?)) };
+
+        let first = side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", json).await.unwrap_err();
+        let unread = first.downcast_ref::<Unread>().expect("the caller can tell an answer it could not read from no answer");
+        assert_eq!(unread.answer, "I could not find a table.");
+        assert_eq!(first.to_string(), unread.why.to_string(), "worded as the reader worded it");
+
+        let second = side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", json).await.unwrap();
+        assert_eq!(second, serde_json::json!({"ok": true}));
+        assert_eq!(a.times_asked(), 2, "nothing was kept of the first");
+    }
+
+    #[tokio::test]
+    async fn an_answer_read_for_this_once_is_not_kept() {
+        let (db, _dir) = store();
+        let a = Scripted::new(&[]);
+        let gateway = gateway_over(&[target("a", a.clone())], Some(db));
+        let counts = metrics();
+        let once = |answer: &str| -> anyhow::Result<Read<String>> { Ok(Read::Once(answer.to_string())) };
+
+        side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", once).await.unwrap();
+        side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", once).await.unwrap();
+
+        assert_eq!(a.times_asked(), 2);
+        assert!(!counts.render().contains("outcome=\"stored\""));
+    }
+
+    #[tokio::test]
+    async fn a_kept_answer_its_caller_no_longer_reads_is_dropped_and_the_model_asked() {
+        let (db, _dir) = store();
+        let a = Scripted::new(&[Say::Text("old shape"), Say::Text("new shape")]);
+        let gateway = gateway_over(&[target("a", a.clone())], Some(db));
+        let counts = metrics();
+        side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", whole).await.unwrap();
+
+        let only_new = |answer: &str| -> anyhow::Result<Read<String>> {
+            anyhow::ensure!(answer == "new shape", "not the shape this build reads");
+            Ok(Read::Keep(answer.to_string()))
+        };
+        let read = side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", only_new).await.unwrap();
+
+        assert_eq!(read, "new shape");
+        assert_eq!(a.times_asked(), 2);
+        assert!(counts.render().contains("scout_model_answer_cache_total{call=\"page\",outcome=\"dropped\"} 1\n"));
+        // And the new one took its place.
+        assert_eq!(side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", only_new).await.unwrap(), "new shape");
+        assert_eq!(a.times_asked(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_was_all_thinking_is_not_kept() {
+        let (db, _dir) = store();
+        let a = Scripted::new(&[Say::Text("<think>hm</think>"), Say::Text("Hotel Mashuk")]);
+        let gateway = gateway_over(&[target("a", a.clone())], Some(db));
+        let counts = metrics();
+
+        assert!(side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", whole).await.is_err());
+        assert_eq!(side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", whole).await.unwrap(), "Hotel Mashuk");
+        assert_eq!(a.times_asked(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_expired_answer_is_asked_again() {
+        let (db, _dir) = store();
+        let a = Scripted::new(&[Say::Text("fresh")]);
+        let gateway = gateway_over(&[target("a", a.clone())], Some(db.clone()));
+        let counts = metrics();
+        let key = gateway.answer_key(Role::Page, "p", &text("x")).unwrap();
+        db.keep_answer(&StoredAnswer {
+            key,
+            role: "page".into(),
+            tier: "standard".into(),
+            provider: "a.example".into(),
+            model: "a-model".into(),
+            answer: "stale".into(),
+            tokens: 12,
+            written_at: "2026-01-01 00:00:00.000".into(),
+            expires_at: "2026-01-02 00:00:00.000".into(),
+        })
+        .unwrap();
+
+        assert_eq!(side_call_with(&gateway, counts, SIDE_PAGE, BUDGET, "p", "x", whole).await.unwrap(), "fresh");
+        assert_eq!(a.times_asked(), 1);
     }
 }

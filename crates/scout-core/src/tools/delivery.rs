@@ -21,7 +21,7 @@
 
 use super::fetch::{self, PageLink};
 use super::{browser, refusal};
-use crate::agent::{side_call_with, AgentDeps, SIDE_DELIVERY};
+use crate::agent::{side_call_with, AgentDeps, Read, Unread, SIDE_DELIVERY};
 use crate::net_guard::OpenWeb;
 use crate::observer::Observer;
 use crate::store::{ShopDelivery, Store};
@@ -936,29 +936,34 @@ impl Reader<'_> {
         reading.cut = hit_the_cap(&text);
         reading.text = Some(text.clone());
         at_the_model.store(true, Ordering::Relaxed);
-        let asked = side_call_with(self.gateway, self.metrics, SIDE_DELIVERY, READ_BUDGET, DELIVERY_PREAMBLE, prompt(host, country, &text));
-        let said = match asked.await {
-            Ok(said) => said,
+        // Kept for a week, and only when the check against the page took
+        // it: an answer the check refused is asked again next time.
+        let asked = side_call_with(self.gateway, self.metrics, SIDE_DELIVERY, READ_BUDGET, DELIVERY_PREAMBLE, prompt(host, country, &text), |said| {
+            let (terms, refused) = checked(read_answer(said)?, &text, host, country);
+            let read = (said.to_string(), terms, refused);
+            Ok(if refused.is_none() { Read::Keep(read) } else { Read::Once(read) })
+        });
+        let (said, terms, refused) = match asked.await {
+            Ok(read) => read,
             Err(e) => {
-                // How it ended — failed, timeout, empty — is on `/metrics`.
-                tracing::warn!(host, error = %e, "the side model gave no answer about a delivery page");
-                reading.detail = Some("model: no answer".to_string());
                 reading.model_failed = true;
+                match e.downcast_ref::<Unread>() {
+                    Some(unread) => {
+                        reading.answer = Some(unread.answer.clone());
+                        reading.detail = Some("model: not the JSON asked for".to_string());
+                    }
+                    None => {
+                        // How it ended — failed, timeout, empty — is on `/metrics`.
+                        tracing::warn!(host, error = %e, "the side model gave no answer about a delivery page");
+                        reading.detail = Some("model: no answer".to_string());
+                    }
+                }
                 return reading;
             }
         };
-        reading.answer = Some(said.clone());
-        match read_answer(&said) {
-            Ok(answer) => {
-                let (terms, refused) = checked(answer, &text, host, country);
-                reading.terms = terms;
-                reading.detail = refused.map(str::to_string);
-            }
-            Err(_) => {
-                reading.detail = Some("model: not the JSON asked for".to_string());
-                reading.model_failed = true;
-            }
-        }
+        reading.answer = Some(said);
+        reading.terms = terms;
+        reading.detail = refused.map(str::to_string);
         reading
     }
 }

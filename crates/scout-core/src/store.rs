@@ -9,6 +9,8 @@ mod model_calls;
 pub use model_calls::ModelCallRow;
 mod model_choices;
 pub use model_choices::ModelChoiceRow;
+mod model_answers;
+pub use model_answers::StoredAnswer;
 
 /// How many times a mirrored message is retried before it is left alone.
 ///
@@ -635,6 +637,13 @@ CREATE TABLE IF NOT EXISTS model_choices (
     used BOOLEAN NOT NULL, reason TEXT,
     took_ms BIGINT NOT NULL,
     input_tokens BIGINT NOT NULL, cost_usd DOUBLE NOT NULL
+);
+CREATE TABLE IF NOT EXISTS model_answers (
+    key TEXT PRIMARY KEY,
+    role TEXT NOT NULL, tier TEXT NOT NULL,
+    provider TEXT NOT NULL, model TEXT NOT NULL,
+    answer TEXT NOT NULL, tokens BIGINT NOT NULL,
+    written_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL
 );
 "#;
 
@@ -1908,6 +1917,20 @@ CREATE TABLE IF NOT EXISTS model_choices (
 );
 "#;
 
+/// Answers of side calls, kept to be given again. A new table and nothing
+/// else, so the step is the version bump and the backup that comes with
+/// it; see `STEP_18_MAIL_PARTS` for why it still builds the table
+/// `MIGRATIONS` does.
+const STEP_31_MODEL_ANSWERS: &str = r#"
+CREATE TABLE IF NOT EXISTS model_answers (
+    key TEXT PRIMARY KEY,
+    role TEXT NOT NULL, tier TEXT NOT NULL,
+    provider TEXT NOT NULL, model TEXT NOT NULL,
+    answer TEXT NOT NULL, tokens BIGINT NOT NULL,
+    written_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL
+);
+"#;
+
 fn steps() -> Vec<(i64, Step)> {
     vec![
         (1, Step::Sql(STEP_1_NEW_TABLES)),
@@ -1940,6 +1963,7 @@ fn steps() -> Vec<(i64, Step)> {
         (28, Step::Sql(STEP_PRICE_WATCHES)),
         (29, Step::Sql(STEP_29_MODEL_CALLS)),
         (30, Step::Sql(STEP_30_MODEL_CHOICES)),
+        (31, Step::Sql(STEP_31_MODEL_ANSWERS)),
     ]
 }
 
@@ -8148,7 +8172,7 @@ CREATE TABLE segment_candidates (
     #[test]
     fn a_fresh_database_has_somewhere_to_put_login_tokens() {
         let (s, _d) = test_store();
-        assert_eq!(s.schema_version().unwrap(), 30);
+        assert_eq!(s.schema_version().unwrap(), 31);
         // A fresh database is built by MIGRATIONS and a migrated one by
         // steps(); this fails if only one of the two learned about the table.
         s.issue_login_token("hash-x", "a@example.com", None, 900).unwrap();
@@ -8276,7 +8300,7 @@ CREATE TABLE segment_candidates (
         // it.
         let (_dir, path) = legacy_db();
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 30);
+        assert_eq!(store.schema_version().unwrap(), 31);
         store.issue_login_token("hash-migrated", "m@example.com", None, 900).unwrap();
         assert_eq!(
             store.consume_login_token("hash-migrated").unwrap(),
@@ -10194,7 +10218,7 @@ CREATE TABLE trips (
 
         let s = Store::open(&path).unwrap();
 
-        assert_eq!(s.schema_version().unwrap(), 30);
+        assert_eq!(s.schema_version().unwrap(), 31);
         assert_eq!(everything_in(&s.conn()), before, "what was there is there, as it was");
         let (fresh, _d) = test_store();
         assert_eq!(shape(&fresh.conn(), "shop_delivery"), shape(&s.conn(), "shop_delivery"));
@@ -10203,12 +10227,12 @@ CREATE TABLE trips (
         // The step is pending, so the database is copied before it runs.
         let taken: Vec<_> = std::fs::read_dir(crate::backup::dir_for(&path)).unwrap().map(|e| e.unwrap().path()).collect();
         assert_eq!(taken.len(), 1, "one backup: {taken:?}");
-        assert!(taken[0].file_name().unwrap().to_str().unwrap().contains("migration-v30"), "{taken:?}");
+        assert!(taken[0].file_name().unwrap().to_str().unwrap().contains("migration-v31"), "{taken:?}");
         assert_eq!(everything_in(&Connection::open(&taken[0]).unwrap()), before, "and the copy holds the data");
         // A second start has nothing left to do.
         drop(s);
         let again = Store::open(&path).unwrap();
-        assert_eq!(again.schema_version().unwrap(), 30);
+        assert_eq!(again.schema_version().unwrap(), 31);
         assert_eq!(everything_in(&again.conn()), before);
     }
 
@@ -11035,7 +11059,7 @@ CREATE TABLE trips (
             .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 30);
+        assert_eq!(store.schema_version().unwrap(), 31);
         let trip = store.find_trip(1, "Lisbon").unwrap().unwrap();
         assert_eq!(trip.items.len(), 2);
         assert_eq!((trip.items[0].position, trip.items[0].date.as_str(), trip.items[0].kind.as_str()), (1, "2026-10-12", "flight"));
@@ -11975,7 +11999,7 @@ CREATE TABLE conversations (
     fn a_database_at_version_six_with_threads_in_it_grows_the_columns_and_keeps_its_rows() {
         let (_dir, db) = version_six_db_with_a_thread();
         let s = Store::open(&db).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 30, "the migration did not reach the latest step");
+        assert_eq!(s.schema_version().unwrap(), 31, "the migration did not reach the latest step");
         let conn = s.conn();
         assert!(has_column(&conn, "conversations", "title"));
         assert!(has_column(&conn, "conversations", "pinned"));
@@ -12016,7 +12040,7 @@ CREATE TABLE conversations (
             conn.execute_batch("UPDATE schema_version SET version = 7").unwrap();
         }
         let s = Store::open(&db).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 30);
+        assert_eq!(s.schema_version().unwrap(), 31);
         let conn = s.conn();
         assert!(
             conn.execute_batch(
@@ -12116,7 +12140,7 @@ CREATE TABLE conversations (
         // updated the table: the pod crash-looped on this step.
         let (_dir, path) = version_eighteen_db_with_an_item();
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 30);
+        assert_eq!(s.schema_version().unwrap(), 31);
         let trip = s.list_trips(1).unwrap().remove(0);
         assert_eq!((trip.items[0].lat, trip.items[0].geocode_tried), (None, false));
         s.set_item_coords(trip.items[0].id, None).unwrap();
@@ -12153,7 +12177,7 @@ CREATE TABLE conversations (
     fn step_20_runs_on_a_database_that_has_items_in_it_and_matches_a_fresh_one() {
         let (_dir, path) = version_nineteen_db_with_an_item();
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 30);
+        assert_eq!(s.schema_version().unwrap(), 31);
         let item = &s.list_trips(1).unwrap()[0].items[0];
         assert_eq!((item.warning.as_deref(), item.checking), (None, false));
         let (fresh, _d) = test_store();
@@ -12856,7 +12880,7 @@ CREATE TABLE conversations (
     fn step_21_runs_on_a_database_with_trips_in_it_and_matches_a_fresh_one() {
         let (_dir, path) = version_twenty_db_with_an_item();
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 30);
+        assert_eq!(s.schema_version().unwrap(), 31);
         let trip = &s.list_trips(1).unwrap()[0];
         assert_eq!(trip.items[0].added, None, "an item from before sharing has no author");
         let (fresh, _d) = test_store();
@@ -12894,7 +12918,7 @@ CREATE TABLE conversations (
     fn step_22_runs_on_a_database_with_mail_in_it_and_matches_a_fresh_one() {
         let (_dir, path) = version_twenty_one_db();
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 30);
+        assert_eq!(s.schema_version().unwrap(), 31);
         let (fresh, _d) = test_store();
         // Not `mail_forwards`: `Store::open` runs `MIGRATIONS` before the
         // steps, so the table is there whatever step 22 says, and comparing
@@ -13488,7 +13512,7 @@ CREATE TABLE messages (
             .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 30);
+        assert_eq!(store.schema_version().unwrap(), 31);
         assert!(!store.debug_of(1).unwrap(), "backfilled to off");
         let run_id: Option<i64> = store
             .conn()
@@ -13652,7 +13676,7 @@ CREATE TABLE messages (
             conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version BIGINT NOT NULL); DELETE FROM schema_version; INSERT INTO schema_version VALUES (15); INSERT INTO accounts (id) VALUES (1);").unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 30);
+        assert_eq!(store.schema_version().unwrap(), 31);
         assert_eq!(store.handle_of(1).unwrap(), None);
         // Written through the step-16 tables, read through the same code
         // that reads a fresh database: drift between the two DDLs shows here.
@@ -13697,7 +13721,7 @@ CREATE TABLE messages (
         // and a broken step would pass the whole suite.
         let (_dir, path) = version_sixteen_db();
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 30);
+        assert_eq!(store.schema_version().unwrap(), 31);
         let m = mail(&store, 1, "re_1");
         let id = store
             .insert_arrival(1, m, &NewArrival {
@@ -13773,7 +13797,7 @@ CREATE TABLE messages (
         // For the DDLs agreeing, see the test above.
         let (_dir, path) = version_seventeen_db();
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 30);
+        assert_eq!(store.schema_version().unwrap(), 31);
         let part = mail_part("att_1", Some("inline"), None);
         let m = store
             .insert_mail(1, "re_1", "hotel@example.com", None, None, None, false, std::slice::from_ref(&part))

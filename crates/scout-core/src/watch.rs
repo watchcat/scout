@@ -2409,8 +2409,9 @@ mod tests {
         // The README spells the numbers out, and nothing else would notice
         // one of them changing here and not there.
         let readme = include_str!("../../../README.md");
-        let entry = readme.split("- **Price watches.**").nth(1).expect("the README says what a price watch is");
-        let entry = entry.split("\n- ").next().unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+        // The entry is the bullets under its heading, up to the next one.
+        let entry = readme.split("**Watches a price**").nth(1).expect("the README says what a price watch is");
+        let entry = entry.split("\n**").next().unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
         let spelt = |n: i64| match n {
             3 => "three",
             7 => "seven",
@@ -2431,7 +2432,9 @@ mod tests {
             assert!(entry.to_lowercase().contains(&said), "the README's entry does not say {said:?}: {entry}");
         }
         // And what a watch does not promise is said where the limits are.
-        let limits = readme.split("## Honest limitations").nth(1).expect("the README has its limitations");
+        let limits =
+            readme.split("### What the shopping part cannot do").nth(1).expect("the README has shopping's limits");
+        let limits = limits.split("\n## ").next().unwrap();
         assert!(limits.contains("**A watch reads the page's own number, once a day.**"));
     }
 

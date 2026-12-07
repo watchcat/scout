@@ -123,6 +123,16 @@ impl Collector {
         }
     }
 
+    /// How many calls the nested run made, answered or not.
+    pub(crate) fn calls(&self) -> usize {
+        self.findings.len() + self.pending.len()
+    }
+
+    /// Whether the run's last words were a tool call written out as text.
+    pub(crate) fn wrote_a_call_as_text(&self) -> bool {
+        crate::toolcall::looks_like_tool_call(&self.summary)
+    }
+
     /// The nested model's final text.
     pub(crate) fn finished(&mut self, output: &str) {
         self.summary = crate::text::strip_thinking(output);
@@ -193,7 +203,7 @@ const WORTH_STARTING: std::time::Duration = std::time::Duration::from_secs(30);
 /// How long a desk may run: `ceiling`, or what the run has `left` less the
 /// parent's share when that is shorter. `None` when that is too little to
 /// start on. A desk outside a run (`left` of `None`) has its ceiling.
-fn budget_within(ceiling: std::time::Duration, left: Option<std::time::Duration>) -> Option<std::time::Duration> {
+pub(crate) fn budget_within(ceiling: std::time::Duration, left: Option<std::time::Duration>) -> Option<std::time::Duration> {
     let Some(left) = left else { return Some(ceiling) };
     let mine = left.saturating_sub(PARENTS_SHARE).min(ceiling);
     (mine >= WORTH_STARTING.min(ceiling)).then_some(mine)
@@ -212,6 +222,152 @@ fn budget_within(ceiling: std::time::Duration, left: Option<std::time::Duration>
 /// the two thirds a ninety-second window would, and what is left is the
 /// parent's chance to answer from the findings already gathered.
 const NESTED_STALL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// One nested run: `agent` on `brief`, streamed, until it answers, is cut
+/// short or `budget` is up. Tells the chat what its tools are doing, keeps
+/// what they return in `collector`, touches the outer run's pulse and
+/// counts its tokens on `observer`. Returns why the run was cut short, or
+/// `None` when it finished on its own.
+///
+/// A function of its own because two desks run nested agents: the flight
+/// desk one a call, the shop desk one a page.
+pub(crate) async fn run_nested<M>(
+    name: &str,
+    agent: &rig::agent::Agent<M>,
+    brief: &str,
+    observer: &crate::observer::Observer,
+    budget: std::time::Duration,
+    collector: &mut Collector,
+) -> Option<&'static str>
+where
+    M: rig::completion::CompletionModel + 'static,
+    M::StreamingResponse: rig::completion::GetTokenUsage,
+{
+    use futures::StreamExt;
+    use rig::agent::MultiTurnStreamItem;
+    use rig::completion::message::ToolResultContent;
+    use rig::streaming::{StreamedUserContent, StreamingChat};
+
+    // No history on purpose: the brief is the whole conversation. The
+    // one exception is the repair pass below, which continues the
+    // turns the first pass made.
+    let outcome: Result<Option<&'static str>, tokio::time::error::Elapsed> =
+        tokio::time::timeout(budget, async {
+            let mut prompt = brief.to_string();
+            let mut history: Vec<rig::completion::Message> = Vec::new();
+            let mut repaired = false;
+            'pass: loop {
+            let mut stream = agent.stream_chat(prompt.as_str(), std::mem::take(&mut history)).await;
+            // Each pass gets its own `default_max_turns`, so the repair
+            // may make as many calls again; the one budget bounds both.
+            // When *this* stream last produced anything. The observer's
+            // pulse cannot answer that and must not be asked: it is the outer
+            // run's, touched below precisely so the parent counts this
+            // run as alive, so a nested stream that has died keeps it
+            // fresh while it burns the whole budget in silence. That is
+            // what a cut-short flight search cost in production — a
+            // hundred and twenty seconds indistinguishable from work.
+            // Per pass: a repair that inherited the clock pass one ran
+            // down would read as stalled at its first silent tick.
+            let mut last_item = tokio::time::Instant::now();
+            loop {
+                let next = loop {
+                    match tokio::time::timeout(crate::run::STALL_CHECK, stream.next()).await {
+                        Ok(Some(item)) => {
+                            observer.pulse.touch();
+                            last_item = tokio::time::Instant::now();
+                            break item;
+                        }
+                        Ok(None) => return Some("the specialist ended without answering"),
+                        Err(_) if last_item.elapsed() < NESTED_STALL => continue,
+                        Err(_) => {
+                            observer.metrics.provider_error("model", "stalled");
+                            return Some("it stopped responding");
+                        }
+                    }
+                };
+                match next {
+                    // The model's call, streamed before the tool runs:
+                    // where its clock starts.
+                    Ok(MultiTurnStreamItem::StreamAssistantItem(
+                        rig::streaming::StreamedAssistantContent::ToolCall { internal_call_id, .. },
+                    )) => {
+                        observer.tool_called(&internal_call_id);
+                    }
+                    Ok(MultiTurnStreamItem::ToolExecutionStart { tool_call, internal_call_id }) => {
+                        collector.tool_started(
+                            &internal_call_id,
+                            &tool_call.function.name,
+                            tool_call.function.arguments.clone(),
+                            &observer.events,
+                        );
+                        observer.tool_started(
+                            &internal_call_id,
+                            &tool_call.function.name,
+                            tool_call.function.arguments,
+                            true,
+                        );
+                    }
+                    Ok(MultiTurnStreamItem::StreamUserItem(StreamedUserContent::ToolResult {
+                        tool_result,
+                        internal_call_id,
+                    })) => {
+                        let text = tool_result
+                            .content
+                            .iter()
+                            .filter_map(|c| match c {
+                                ToolResultContent::Text(t) => Some(t.text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("");
+                        collector.tool_finished(&internal_call_id, &text, &observer.events);
+                        observer.tool_finished(&internal_call_id, &text);
+                    }
+                    // One provider call done: the nested run's calls are
+                    // the parent run's cost, counted per call so a desk
+                    // cut short is written as what it spent.
+                    Ok(MultiTurnStreamItem::CompletionCall(call)) => observer.add_usage(call.usage),
+                    Ok(MultiTurnStreamItem::FinalResponse(res)) => {
+                        collector.finished(res.output());
+                        // A summary that is itself a tool call, with
+                        // nothing searched, is the model writing the
+                        // call out as prose instead of making one —
+                        // minimax-m3 does, measured in production. Once,
+                        // it is asked to make the call, as run.rs asks
+                        // the main agent, over the turns so far and
+                        // within the same budget; the research it then
+                        // does is kept instead of thrown away. Twice is
+                        // not a slip, and `report` says so.
+                        let nothing_searched = collector.findings.iter().all(|f| f.failed);
+                        if !repaired && nothing_searched && crate::toolcall::looks_like_tool_call(&collector.summary) {
+                            repaired = true;
+                            observer.event(&format!("{} wrote a tool call as text; asking it to make the call", name), false);
+                            prompt = crate::toolcall::REPAIR_NOTE.to_string();
+                            history = res.messages().map(|m| m.to_vec()).unwrap_or_default();
+                            continue 'pass;
+                        }
+                        return None;
+                    }
+                    Ok(_) => {}
+                    Err(e) if crate::run::is_max_turns(&e) => {
+                        return Some("it ran out of research steps");
+                    }
+                    Err(e) => {
+                        tracing::warn!(specialist = name, error = %e, "the nested run failed");
+                        observer.metrics.provider_error("model", "error");
+                        return Some("the model call failed");
+                    }
+                }
+            }
+            }
+        })
+        .await;
+    match outcome {
+        Ok(reason) => reason,
+        Err(_) => Some("it took too long"),
+    }
+}
 
 /// What the parent sends: everything the specialist needs, in one string,
 /// because the specialist sees no history.
@@ -269,11 +425,6 @@ where
     }
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
-        use futures::StreamExt;
-        use rig::agent::MultiTurnStreamItem;
-        use rig::completion::message::ToolResultContent;
-        use rig::streaming::{StreamedUserContent, StreamingChat};
-
         let started = tokio::time::Instant::now();
         let Some(budget) = budget_within(self.budget, self.observer.left()) else {
             self.observer.event(&format!("{} was not started: the run has too little time left", self.name), false);
@@ -284,125 +435,7 @@ where
             ));
         };
         let mut collector = Collector::default();
-        // No history on purpose: the brief is the whole conversation. The
-        // one exception is the repair pass below, which continues the
-        // turns the first pass made.
-        let outcome: Result<Option<&'static str>, tokio::time::error::Elapsed> =
-            tokio::time::timeout(budget, async {
-                let mut prompt = args.brief.clone();
-                let mut history: Vec<rig::completion::Message> = Vec::new();
-                let mut repaired = false;
-                'pass: loop {
-                let mut stream = self.agent.stream_chat(prompt.as_str(), std::mem::take(&mut history)).await;
-                // Each pass gets its own `default_max_turns`, so the repair
-                // may make as many calls again; the one budget bounds both.
-                // When *this* stream last produced anything. The observer's
-                // pulse cannot answer that and must not be asked: it is the outer
-                // run's, touched below precisely so the parent counts this
-                // run as alive, so a nested stream that has died keeps it
-                // fresh while it burns the whole budget in silence. That is
-                // what a cut-short flight search cost in production — a
-                // hundred and twenty seconds indistinguishable from work.
-                // Per pass: a repair that inherited the clock pass one ran
-                // down would read as stalled at its first silent tick.
-                let mut last_item = tokio::time::Instant::now();
-                loop {
-                    let next = loop {
-                        match tokio::time::timeout(crate::run::STALL_CHECK, stream.next()).await {
-                            Ok(Some(item)) => {
-                                self.observer.pulse.touch();
-                                last_item = tokio::time::Instant::now();
-                                break item;
-                            }
-                            Ok(None) => return Some("the specialist ended without answering"),
-                            Err(_) if last_item.elapsed() < NESTED_STALL => continue,
-                            Err(_) => {
-                                self.observer.metrics.provider_error("model", "stalled");
-                                return Some("it stopped responding");
-                            }
-                        }
-                    };
-                    match next {
-                        // The model's call, streamed before the tool runs:
-                        // where its clock starts.
-                        Ok(MultiTurnStreamItem::StreamAssistantItem(
-                            rig::streaming::StreamedAssistantContent::ToolCall { internal_call_id, .. },
-                        )) => {
-                            self.observer.tool_called(&internal_call_id);
-                        }
-                        Ok(MultiTurnStreamItem::ToolExecutionStart { tool_call, internal_call_id }) => {
-                            collector.tool_started(
-                                &internal_call_id,
-                                &tool_call.function.name,
-                                tool_call.function.arguments.clone(),
-                                &self.observer.events,
-                            );
-                            self.observer.tool_started(
-                                &internal_call_id,
-                                &tool_call.function.name,
-                                tool_call.function.arguments,
-                                true,
-                            );
-                        }
-                        Ok(MultiTurnStreamItem::StreamUserItem(StreamedUserContent::ToolResult {
-                            tool_result,
-                            internal_call_id,
-                        })) => {
-                            let text = tool_result
-                                .content
-                                .iter()
-                                .filter_map(|c| match c {
-                                    ToolResultContent::Text(t) => Some(t.text.as_str()),
-                                    _ => None,
-                                })
-                                .collect::<Vec<_>>()
-                                .join("");
-                            collector.tool_finished(&internal_call_id, &text, &self.observer.events);
-                            self.observer.tool_finished(&internal_call_id, &text);
-                        }
-                        // One provider call done: the nested run's calls are
-                        // the parent run's cost, counted per call so a desk
-                        // cut short is written as what it spent.
-                        Ok(MultiTurnStreamItem::CompletionCall(call)) => self.observer.add_usage(call.usage),
-                        Ok(MultiTurnStreamItem::FinalResponse(res)) => {
-                            collector.finished(res.output());
-                            // A summary that is itself a tool call, with
-                            // nothing searched, is the model writing the
-                            // call out as prose instead of making one —
-                            // minimax-m3 does, measured in production. Once,
-                            // it is asked to make the call, as run.rs asks
-                            // the main agent, over the turns so far and
-                            // within the same budget; the research it then
-                            // does is kept instead of thrown away. Twice is
-                            // not a slip, and `report` says so.
-                            let nothing_searched = collector.findings.iter().all(|f| f.failed);
-                            if !repaired && nothing_searched && crate::toolcall::looks_like_tool_call(&collector.summary) {
-                                repaired = true;
-                                self.observer.event(&format!("{} wrote a tool call as text; asking it to make the call", self.name), false);
-                                prompt = crate::toolcall::REPAIR_NOTE.to_string();
-                                history = res.messages().map(|m| m.to_vec()).unwrap_or_default();
-                                continue 'pass;
-                            }
-                            return None;
-                        }
-                        Ok(_) => {}
-                        Err(e) if crate::run::is_max_turns(&e) => {
-                            return Some("it ran out of research steps");
-                        }
-                        Err(e) => {
-                            tracing::warn!(specialist = self.name, error = %e, "the nested run failed");
-                            self.observer.metrics.provider_error("model", "error");
-                            return Some("the model call failed");
-                        }
-                    }
-                }
-                }
-            })
-            .await;
-        let cut_short = match outcome {
-            Ok(reason) => reason,
-            Err(_) => Some("it took too long"),
-        };
+        let cut_short = run_nested(self.name, &self.agent, &args.brief, &self.observer, budget, &mut collector).await;
         // The line that answers "where did the three minutes go?" without a
         // log dig. Nothing recorded how a specialist spent its budget, so
         // the frozen screen took a walk through eleven hours of production
@@ -412,7 +445,7 @@ where
             specialist = self.name,
             secs = started.elapsed().as_secs_f32(),
             budget = budget.as_secs(),
-            calls = collector.findings.len() + collector.pending.len(),
+            calls = collector.calls(),
             cut_short = cut_short.unwrap_or("no"),
             "the specialist finished"
         );
@@ -867,7 +900,7 @@ mod tests {
         // as rig does, so the clock has to be started from it here too.
         let src = include_str!("specialist.rs");
         let src = &src[..src.find("#[cfg(test)]").unwrap()];
-        assert!(src.contains("self.observer.tool_called(&internal_call_id)"), "the nested clock starts at the model's call");
+        assert!(src.contains("observer.tool_called(&internal_call_id)"), "the nested clock starts at the model's call");
     }
 
     #[tokio::test]

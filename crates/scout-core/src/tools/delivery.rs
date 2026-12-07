@@ -350,12 +350,12 @@ impl Country {
     /// Whether the text names this country, as a word or the start of one
     /// ("Nederlandse", "Deutschlands") and not inside another: "souffrance"
     /// is not France.
-    fn named_in(&self, text: &str) -> bool {
+    pub(crate) fn named_in(&self, text: &str) -> bool {
         starts_a_word(&text.to_lowercase(), self.names)
     }
 
     /// Whether a host is under this country's own domain.
-    fn is_home_of(&self, host: &str) -> bool {
+    pub(crate) fn is_home_of(&self, host: &str) -> bool {
         host.rsplit('.').next().is_some_and(|label| label.eq_ignore_ascii_case(self.domain))
     }
 }
@@ -404,7 +404,7 @@ const FREE_NEAR_DELIVERY_CHARS: usize = 60;
 /// Whether the text says that delivery is free, and not that something
 /// is: a word for free beside one of `DELIVERY_WORDS`, before it or after.
 /// A shop that exchanges for free has "gratis" on its delivery page too.
-fn says_delivery_is_free(text: &str) -> bool {
+pub(crate) fn says_delivery_is_free(text: &str) -> bool {
     let lower = text.to_lowercase();
     let delivery: Vec<(usize, usize)> =
         DELIVERY_WORDS.iter().flat_map(|word| lower.match_indices(word)).map(|(at, word)| (at, at + word.len())).collect();

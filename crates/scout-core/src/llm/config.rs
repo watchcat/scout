@@ -289,6 +289,7 @@ default = "cheap"
             "the fallback tier adds nothing the default tier already holds",
         );
         assert_eq!(names(Role::Flight), names(Role::Main), "a role the file does not name uses main's");
+        assert_eq!(names(Role::Shop), names(Role::Main), "and so does the shop desk");
         assert_eq!(names(Role::Photo), vec![("m3".into(), "cheap".into(), "default")], "muse cannot take a picture, so photo skips it");
     }
 
@@ -393,6 +394,7 @@ choose_from = ["cheap", "standard"]
         assert_eq!(routes.choices(Role::Main), vec!["cheap".to_string(), "standard".to_string()]);
         assert_eq!(routes.choices(Role::Flight), routes.choices(Role::Main), "the flight desk uses main's when the file does not name it");
         assert!(routes.choices(Role::Title).is_empty() && routes.choices(Role::WrapUp).is_empty(), "nothing else is chosen for");
+        assert!(routes.choices(Role::Shop).is_empty(), "the shop desk inherits main's tier and not its choice");
         assert_eq!(routes.default_tier(Role::Main), "standard");
 
         assert_eq!(

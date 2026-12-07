@@ -10,6 +10,9 @@ use std::sync::Arc;
 pub enum Role {
     Main,
     Flight,
+    /// The shop desk's nested runs, one a page: tools, on a page a shop
+    /// wrote. Never chosen for; `main`'s tier where the file names none.
+    Shop,
     WrapUp,
     Title,
     Continuation,
@@ -20,13 +23,14 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 9] =
-        [Role::Main, Role::Flight, Role::WrapUp, Role::Title, Role::Continuation, Role::Extract, Role::Photo, Role::Page, Role::Delivery];
+    pub const ALL: [Role; 10] =
+        [Role::Main, Role::Flight, Role::Shop, Role::WrapUp, Role::Title, Role::Continuation, Role::Extract, Role::Photo, Role::Page, Role::Delivery];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Main => "main",
             Role::Flight => "flight",
+            Role::Shop => "shop",
             Role::WrapUp => "wrap_up",
             Role::Title => "title",
             Role::Continuation => "continuation",
@@ -43,7 +47,7 @@ impl Role {
 
     /// A tool-less, one-question call, as against an agent's turn.
     pub fn is_side(self) -> bool {
-        !matches!(self, Role::Main | Role::Flight | Role::WrapUp)
+        !matches!(self, Role::Main | Role::Flight | Role::Shop | Role::WrapUp)
     }
 
     /// What a target must be able to do to serve this role. In the code
@@ -51,7 +55,7 @@ impl Role {
     /// pictures.
     pub fn needs(self) -> &'static [Can] {
         match self {
-            Role::Main | Role::Flight => &[Can::Tools],
+            Role::Main | Role::Flight | Role::Shop => &[Can::Tools],
             Role::Photo | Role::Page => &[Can::Images],
             _ => &[],
         }
@@ -139,7 +143,7 @@ impl Routes {
                 .into_iter()
                 .map(|role| {
                     let target = match role {
-                        Role::Main | Role::WrapUp => &main,
+                        Role::Main | Role::WrapUp | Role::Shop => &main,
                         Role::Flight => &flight,
                         _ => &side,
                     };
@@ -261,7 +265,10 @@ mod tests {
             assert!(role.is_side());
             assert_eq!(role.as_str(), call);
         }
-        assert!(!Role::Main.is_side() && !Role::Flight.is_side() && !Role::WrapUp.is_side());
+        assert!(!Role::Main.is_side() && !Role::Flight.is_side() && !Role::WrapUp.is_side() && !Role::Shop.is_side());
+        assert!(!Role::Shop.chosen(), "a page's run is not a person's question: nobody is asked which tier");
+        assert_eq!(Role::Shop.needs(), &[Can::Tools]);
+        assert_eq!(Role::named("shop"), Some(Role::Shop));
     }
 
     #[test]
@@ -282,6 +289,7 @@ mod tests {
         assert_eq!(model_of(Role::Main).0, "main-model");
         assert_eq!(model_of(Role::WrapUp).0, "main-model");
         assert_eq!(model_of(Role::Flight).0, "flight-model");
+        assert_eq!(model_of(Role::Shop).0, "main-model", "the shop desk has no variable of its own");
         assert_eq!(model_of(Role::Title), ("side-model".to_string(), "other.example".to_string()));
         assert_eq!(model_of(Role::Delivery).0, "side-model");
     }

@@ -90,6 +90,20 @@ pub struct Config {
     /// a render starts a Chrome of this process's own, as a local run does.
     /// Set, no Chrome is started here for a render, whatever the pod does.
     pub browser_url: Option<url::Url>,
+    /// Who is offered the shop desk, `ask_shops`: `SHOP_DESK`, one of
+    /// `off` (and unset), `admins` and `all`. Anything but `off` needs
+    /// `SCOUT_BROWSER_URL`, since the desk's sessions are the pod's.
+    pub shop_desk: ShopDesk,
+}
+
+/// Who is offered the shop desk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShopDesk {
+    Off,
+    /// Accounts with an admin's Telegram identity: the first two weeks,
+    /// until the reading of what a page costs.
+    Admins,
+    All,
 }
 
 impl Config {
@@ -193,6 +207,17 @@ impl Config {
                 Some(url)
             }
         };
+        let shop_desk = match non_empty("SHOP_DESK").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("off") => ShopDesk::Off,
+            Some("admins") => ShopDesk::Admins,
+            Some("all") => ShopDesk::All,
+            Some(other) => bail!("SHOP_DESK is off, admins or all, not {other}"),
+        };
+        // Said at start-up and not found out by a person: a desk with no
+        // pod behind it would be offered and fail at every call.
+        if shop_desk != ShopDesk::Off && browser_url.is_none() {
+            bail!("SHOP_DESK needs SCOUT_BROWSER_URL: the shop desk's sessions are the browser pod's");
+        }
         let ebay_credentials = match (non_empty("EBAY_CLIENT_ID"), non_empty("EBAY_CLIENT_SECRET")) {
             (Some(id), Some(secret)) => Some((id, secret)),
             (None, None) => None,
@@ -280,6 +305,7 @@ impl Config {
             duffel_links_enabled,
             ignav_api_key: non_empty("IGNAV_API_KEY"),
             browser_url,
+            shop_desk,
             invite_daily_requests,
             pdftoppm: non_empty("SCOUT_PDFTOPPM").unwrap_or_else(|| "pdftoppm".to_string()),
         })
@@ -398,6 +424,19 @@ mod tests {
         // in the pod it was taken out of.
         env.insert("SCOUT_BROWSER_URL", "http://scout-browser:8091/");
         assert_eq!(load(&env).unwrap().browser_url.map(String::from).as_deref(), Some("http://scout-browser:8091/"));
+        // The shop desk is off until it is asked for, by one of three
+        // words, and only where there is a pod for its sessions.
+        assert_eq!(load(&env).unwrap().shop_desk, ShopDesk::Off);
+        for (word, who) in [("off", ShopDesk::Off), (" Admins ", ShopDesk::Admins), ("all", ShopDesk::All)] {
+            env.insert("SHOP_DESK", word);
+            assert_eq!(load(&env).unwrap().shop_desk, who, "{word}");
+        }
+        env.insert("SHOP_DESK", "everyone");
+        assert!(load(&env).unwrap_err().to_string().contains("SHOP_DESK is off, admins or all"));
+        env.insert("SHOP_DESK", "admins");
+        env.remove("SCOUT_BROWSER_URL");
+        assert!(load(&env).unwrap_err().to_string().contains("SHOP_DESK needs SCOUT_BROWSER_URL"));
+        env.remove("SHOP_DESK");
         for wrong in [
             "scout-browser:8091",
             "ftp://scout-browser/",

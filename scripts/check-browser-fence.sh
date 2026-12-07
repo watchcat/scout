@@ -190,15 +190,14 @@ if [ "$PHASE" != scout ]; then
     fi
     # And a session, which is another Chrome started another way: driven
     # over a pipe for as long as it is open, where a render prints one page
-    # and ends. Nothing calls one yet, so one that does not open is said
-    # and fails nothing: a deploy is not stopped, and the pod not rolled
-    # back, over what nobody uses. With the shop desk this becomes a
-    # failure like the render's.
+    # and ends. The shop desk opens one for every page it reads, so one
+    # that does not open is a failure like the render's.
     out=$(kubectl -n "$NS" exec deploy/scout-browser -- env SCOUT_BROWSER_URL=http://127.0.0.1:8091 scout-browser probe session https://example.com/ 2>&1)
     if [[ $out == OK*'"Example Domain"'*'was closed' ]]; then
         echo "  open     a session in the pod, https://example.com/"
     else
-        echo "  NOT YET  a session in the pod, https://example.com/: $(masked <<<"$out")"
+        echo "  SHUT     a session in the pod, https://example.com/: $(masked <<<"$out")"
+        failed=1
     fi
 
     echo "  into the browser pod"

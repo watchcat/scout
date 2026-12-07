@@ -282,6 +282,16 @@ The theme: **the model decides what to look for, Rust decides what's true.**
   price it read. List your watches or stop one by asking. Ten at a time,
   and only where Scout has a Telegram chat to tell you in — a watch is a
   promise to come back
+- **A price behind a choice.** Some pages show a size's or a colour's
+  price only after it is chosen, and give that variant no address of its
+  own. For those Scout has a shop desk that opens the page in a browser,
+  chooses the variant and reads what the page then shows. It signs in
+  nowhere, puts nothing in a basket and types nothing personal. A price
+  it reports is given as the shop's only when a page it was shown wrote
+  it; one no page bore out is said to be unconfirmed. It is
+  slow, about a minute a page, and costs far more than reading a page, so
+  it is used for nothing else, and for now only for the admins' accounts
+  (`SHOP_DESK`)
 - `/stat` for usage with a text bar chart — your own numbers, or everyone's
   if you're the admin. Flight searches are counted separately, because
   those are the ones a provider bills for, and so are the model's tokens —
@@ -447,6 +457,7 @@ compiles from source.
 | `SECONDHAND_SITES` | no | `ebay.com,marktplaats.nl,vinted.com` | second-hand domains |
 | `SCOUT_CHROME` | no | auto-detected | Chrome/Chromium for the headless fallback |
 | `SCOUT_BROWSER_URL` | no | — | the browser pod, e.g. `http://scout-browser:8091`: renders are asked of it and no Chrome is started here for one. Unset, a render starts a Chrome of this process's own. Must be an http address and port alone; anything else stops the bot at start |
+| `SHOP_DESK` | no | `off` | who is offered the shop desk, which reads a variant's price in a browser session: `off`, `admins` or `all`. Anything but `off` needs `SCOUT_BROWSER_URL`, and stops the bot at start without it. A page costs about 83,000 tokens and a minute |
 | `SCOUT_DB_PATH` | no | `scout.duckdb` | DuckDB file |
 | `SCOUT_WEB_BIND` | no | `0.0.0.0:8080` | where the website listens; the bot serves it from the same process |
 | `SCOUT_SESSION_KEY` | web sign-in | — | signs session cookies; 32+ bytes. All four web variables must be set or sign-in does not mount and the site serves the public page only |
@@ -580,6 +591,7 @@ Browser  ──► scout-web ──┴► core ──► rig agent ────�
                                                      ├─ forget_fact       ─┘
                                                      ├─ reminders (create/list/cancel)
                                                      ├─ price watches (watch/list/stop)
+                                                     ├─ ask_shops *    ──► one browser session a page, in the browser pod
                                                      └─ ask_flights *  ──► flight agent ──► 13 tools
                                                                              ├─ search_flights    Duffel + Ignav, merged
                                                                              ├─ flight_booking_links  airline pages, pre-filled
@@ -710,13 +722,13 @@ scout-web        12,200 lines  the website and the browser chat: sign-in, the
 A fifth, `scout-browser`, is the browser pod. Scout's renders run there:
 `POST /render` is scout-core's own renderer, the one-shot `--dump-dom` that
 used to run in Scout's pod, behind the same check on the address and the same
-two slots. It also drives a shop's page over HTTP, for the shop desk that is
-still a card on the board. A session is opened on one page, in a Chrome of
+two slots. It also drives a shop's page over HTTP, for the shop desk
+(`ask_shops`, `scout-core`'s `shops.rs`). A session is opened on one page, in a Chrome of
 its own behind the same guard as the render's, and each of six actions
 answers with the page as an outline. The rules: one shop a session, nothing
 personal typed, no checkout, no sign-in, no downloads; three at once, 25
 actions, 180 seconds, and over when the shop says no. The pod serves those
-sessions too, and nothing calls them. Run anywhere else, `cargo run -p
+sessions too, to the shop desk alone. Run anywhere else, `cargo run -p
 scout-browser` listens on loopback and nowhere else unless told what fences
 it. Its own documentation says what it keeps to and where each number came
 from.
@@ -778,6 +790,13 @@ of JavaScript in the browser client.
 - **A shop that lies convincingly wins.** If a page publishes only a
   bare-integer cents price with nothing to cross-check, Scout reports that
   number instead of inventing a division.
+- **The shop desk reads what a page writes, not what it means.** A price
+  it reports is checked for being written on a page of its session, and a
+  variant for being named there. Nothing checks that the two belong
+  together: a page that shows another size's price beside the one chosen
+  can be misread, which is why the answer names the variant, the link and
+  the minute. A shop that refuses automated browsers is not read at all;
+  Scout does not work around a bot check.
 - **A watch reads the page's own number, once a day.** The price watched
   is the one the page's structured data states for that exact address. If
   a shop writes a "from" price there, another seller's, or an amount that

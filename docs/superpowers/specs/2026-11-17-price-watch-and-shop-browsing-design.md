@@ -415,6 +415,37 @@ Where they disagree with it, these are followed.
   failure like the render's (`scripts/check-browser-fence.sh` only says
   so today).
 
+### As built (2026-12-06)
+
+`scout-core`'s `shops.rs`, and `tools/sessions.rs` for the pod's sessions.
+Where this differs from the two sections above, this is what the code does.
+
+- **Five actions, not six.** A page's run has `page_read`, `page_click`,
+  `page_type`, `page_select`, `page_back` and `report_offer`. It cannot
+  open another address of the shop: what it is for is one page.
+- **`report_offer` has no title.** The offer's title is the page's own, as
+  the browser has it. Nothing a nested run writes in prose reaches the
+  parent: the summary is written in Rust, and a finding is an offer, a
+  fixed sentence, or nothing.
+- **Verified means three things**: a page of the session wrote the price,
+  wrote its currency, and has each word of the variant as a word of its
+  own. A price no page bore out is handed over labelled `unverified`,
+  with guidance not to quote it.
+- **Free delivery is never the desk's to say.** One number cannot say
+  from what order value; the delivery table reads that by bands. A cost
+  above nothing is kept as the section above says.
+- **The link** is the session's last address as a parsed address writes
+  it, less what follows a `#`, when it is on the shop's registrable
+  domain and under 500 characters; otherwise the page asked for.
+- **The pod is not believed.** Every step is cut to a step's limits in
+  Scout, the pod's own sentences go to the log and not to the parent,
+  and a session's name is used in a path only when it is a name.
+- **A page's run is told the desk's clock.** `seconds_left` is the sooner
+  of the session's and the desk's.
+- **Once a request**, held in Rust and not only said in the prompt.
+- **`SHOP_DESK`** is `off`, `admins` or `all`, and anything but `off`
+  with no `SCOUT_BROWSER_URL` stops the process at start.
+
 What `scout-browser` owed before anything called it is on the board card
 "Before anything calls scout-browser" and in the crate's own doc.
 

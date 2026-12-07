@@ -307,6 +307,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scouts_shop_desk_and_this_server_agree_on_every_call_of_a_session() {
+        // The other pair of sides: the session client Scout's shop desk
+        // asks with, and this router, over a real socket.
+        use scout_core::pod_sessions::{Action as Asked, SessionError, Sessions as Client};
+        let (browser, app) = scripted(Limits::default());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pod = url::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+        let scout = Client::at(&pod).unwrap();
+
+        let (session, first) = scout.open(WIDGET).await.unwrap();
+        assert_eq!((first.page.title.as_str(), first.page.url.as_str(), first.page.text.as_str(), first.page.more), ("Widget", WIDGET, "# The page\nWidget", false));
+        assert_eq!((first.actions_left, first.ended.as_deref(), first.refused.len(), first.notes.len()), (25, None, 0, 0));
+        assert!((179..=180).contains(&first.seconds_left), "{}", first.seconds_left);
+
+        // Each of the five as Scout writes it is one this server reads,
+        // which turns away a part it does not know.
+        let five = [
+            Asked::Click { n: 3 },
+            Asked::Read { more: true },
+            Asked::Type { n: 4, text: "1011 PN".into(), enter: true },
+            Asked::Select { n: 5, option: "XL".into() },
+            Asked::Back,
+        ];
+        for (done, action) in five.iter().enumerate() {
+            let step = scout.act(&session, action).await.unwrap_or_else(|e| panic!("{action:?}: {e}"));
+            assert_eq!((step.page.title.as_str(), step.actions_left), ("Next", 24 - done as u32), "{action:?}");
+        }
+        assert_eq!(
+            *browser.asked.lock().unwrap(),
+            vec![
+                Action::Click { n: 3 },
+                Action::Read { more: true },
+                Action::Type { n: 4, text: "1011 PN".into(), enter: true },
+                Action::Select { n: 5, option: "XL".into() },
+                Action::Back,
+            ]
+        );
+
+        scout.close(&session).await;
+        assert_eq!(browser.closed.load(Ordering::SeqCst), 1);
+        assert!(matches!(scout.act(&session, &Asked::Back).await, Err(SessionError::Ended(_))), "a closed session is over to Scout");
+        let refused = scout.open("https://www.shop.example/checkout").await.unwrap_err();
+        assert!(matches!(refused, SessionError::Refused(_)), "{refused:?}");
+        serving.abort();
+    }
+
+    #[tokio::test]
     async fn the_health_check_answers_with_a_renderer_or_without() {
         let (_, without) = scripted(Limits::default());
         let with = rendering(|_| Ok(String::new()));

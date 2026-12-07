@@ -116,6 +116,17 @@ name and every detail they gave - date with the year, time, place, link - \
 and do not ask whether to pass it on. Before planning days of a trip, ask \
 the desk what the trip already holds, its dates first, and offer to add \
 what the traveller picks.
+- When ask_shops is available, it is for one thing: a price a product page \
+shows only after a choice is made on it - a size, a colour, a pack - when \
+that variant has no address of its own. Use it only after fetch_page has \
+read the page and the variant the user wants has no price there; never to \
+read a page fetch_page can read, never for a delivery cost alone, and at \
+most once in a request, with one to three product pages you have already \
+found. It takes about a minute a page, so tell it exactly which variant: \
+it sees nothing of this conversation. Its result carries findings and \
+guidance: an offer whose status is offer goes to compare_prices with the \
+others, its price and url taken verbatim; one that is unverified is never \
+quoted as the shop's price.
 - Some users list favourite shops below, each with the kind of product it \
 is for. When what you are searching for falls in that kind - judge it \
 sensibly, a stain remover is a cleaning product - spend one of search_web's \
@@ -360,6 +371,9 @@ pub struct AgentDeps {
     /// Every route to a model: the agents', the flight desk's and the side
     /// calls'. See `llm`.
     pub gateway: std::sync::Arc<crate::llm::Gateway>,
+    /// The browser pod's sessions, when the shop desk is on for anyone.
+    /// Whether a run is offered the desk is `Core::shop_desk_for`'s.
+    pub sessions: Option<crate::tools::sessions::Sessions>,
     pub kagi: KagiClient,
     /// Headless-Chrome fallback for pages plain HTTP cannot read.
     pub renderer: Option<crate::tools::browser::Renderer>,
@@ -574,13 +588,16 @@ fn capitalize(s: &str) -> String {
 /// rule cannot outlive its tool. Getting this wrong is not a cosmetic
 /// problem: the model reads the preamble, calls what it describes, and the
 /// whole request dies with `UnknownToolCall`.
-fn available_tools(d: &AgentDeps) -> Vec<&'static str> {
+fn available_tools(d: &AgentDeps, shop_desk: bool) -> Vec<&'static str> {
     ALL_TOOLS
         .iter()
         .copied()
         .filter(|tool| match *tool {
             "search_bol" => d.bol.is_some(),
             "ask_flights" => d.duffel.is_some() || d.ignav.is_some(),
+            // Not the install's to say alone: on for admins, the desk is
+            // this run's only when the run is one of theirs.
+            "ask_shops" => shop_desk,
             // A name in ALL_TOOLS with no arm here is a rule that would
             // never be shown; `every_conditional_rule_is_wired_up` catches
             // the reverse, a rule with no name.
@@ -590,7 +607,7 @@ fn available_tools(d: &AgentDeps) -> Vec<&'static str> {
 }
 
 /// Every tool the preamble may describe, for callers that have them all.
-pub const ALL_TOOLS: &[&str] = &["search_bol", "ask_flights"];
+pub const ALL_TOOLS: &[&str] = &["search_bol", "ask_flights", "ask_shops"];
 
 /// Drops the rules for tools this agent was not given.
 ///
@@ -687,11 +704,14 @@ pub fn wrap_up_agent(
     d: &AgentDeps,
     facts: &[(String, String)],
     account_id: i64,
+    // Whether the run was offered the shop desk, so that the write-up
+    // reads the rules the run read.
+    shop_desk: bool,
     observer: &std::sync::Arc<crate::observer::Observer>,
 ) -> rig::agent::Agent<crate::llm::GatewayModel> {
     let model = d.gateway.model(crate::llm::Role::WrapUp, crate::llm::Ctx::of_run(d.metrics, account_id, observer));
     rig::agent::AgentBuilder::new(model)
-        .preamble(&preamble_with_profile(facts, &available_tools(d)))
+        .preamble(&preamble_with_profile(facts, &available_tools(d, shop_desk)))
         .default_max_turns(1)
         .build()
 }
@@ -762,6 +782,9 @@ pub fn build_agent(
     // Where a price watch asked for in this run would be delivered, as
     // `watch::deliver_to` worked it out, or nowhere.
     watch_to: Option<scout_api::ReplyTo>,
+    // The browser pod's sessions when this run is offered the shop desk,
+    // as `Core::shop_desk_for` decided, or nothing.
+    shop_sessions: Option<crate::tools::sessions::Sessions>,
     observer: std::sync::Arc<crate::observer::Observer>,
 ) -> rig::agent::Agent<crate::llm::GatewayModel> {
     let account_id = run.account_id;
@@ -791,7 +814,7 @@ pub fn build_agent(
     let shops_for_watches = shops.clone();
     let model = d.gateway.model(crate::llm::Role::Main, crate::llm::Ctx::of_run(d.metrics, account_id, &observer));
     let mut builder = rig::agent::AgentBuilder::new(model)
-        .preamble(&preamble_with_profile(facts, &available_tools(d)))
+        .preamble(&preamble_with_profile(facts, &available_tools(d, shop_sessions.is_some())))
         .tool(WebSearchTool {
             kagi: d.kagi.clone(),
             perplexity: d.perplexity.clone(),
@@ -855,6 +878,12 @@ pub fn build_agent(
     // The flight desk, offered whenever at least one provider can answer
     // a flight question. Every flight-shaped tool lives inside it; the
     // main agent sees one tool and a report.
+    // The shop desk, for a run that is offered it: a browser pressed for
+    // a price a page shows only after a choice. Before the flight desk
+    // only because that one takes the observer whole.
+    if let Some(sessions) = shop_sessions {
+        builder = builder.tool(crate::shops::ask_shops(d, sessions, account_id, facts, observer.clone()));
+    }
     if d.duffel.is_some() || d.ignav.is_some() {
         builder = builder.tool(crate::flights::ask_flights(d, run, facts, flights, observer));
     }
@@ -1097,7 +1126,7 @@ default = "standard"
         let observer = std::sync::Arc::new(crate::observer::Observer::new(events, 1));
 
         let watch_to = crate::watch::deliver_to(&store, &run).await;
-        build_agent(&core.deps, &run, &[], watch_to, observer).prompt("tell me when it is under 300").await.unwrap();
+        build_agent(&core.deps, &run, &[], watch_to, None, observer).prompt("tell me when it is under 300").await.unwrap();
 
         let asked = main.received_requests().await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&asked[0].body).unwrap();
@@ -1190,6 +1219,15 @@ default = "standard"
         let all = preamble_with_profile(&[], ALL_TOOLS);
         assert!(all.contains("search_bol") && all.contains("ask_flights"));
 
+        // The shop desk's rule goes with the desk, which a run is offered
+        // or not: a member's prompt on an install where it is the admins'
+        // says nothing of it.
+        let without_shops: Vec<&str> = ALL_TOOLS.iter().copied().filter(|t| *t != "ask_shops").collect();
+        let member = preamble_with_profile(&[], &without_shops);
+        assert!(!member.contains("ask_shops") && !member.contains("a price a product page"), "{member}");
+        assert!(all.contains("When ask_shops is available, it is for one thing"));
+        assert!(all.contains("at most once in a request") && all.contains("never quoted as the shop's price"));
+
         // The rule really is dropped whole, not just its first line.
         // The whole rule goes, not just the sentence naming the tool.
         assert!(!p.contains("Search it in Dutch"), "the rest of the rule went too: {p}");
@@ -1244,10 +1282,26 @@ default = "standard"
     }
 
     #[test]
+    fn the_shop_desk_and_its_rule_hang_on_the_one_thing_the_run_was_handed() {
+        // Neither can be had without the other: the rule is shown when the
+        // sessions were handed in, and the tool is built from those same
+        // sessions, so a run that was not offered the desk has neither.
+        let src = include_str!("agent.rs");
+        let src = &src[..src.find("#[cfg(test)]").expect("the tests must come last")];
+        assert!(src.contains("available_tools(d, shop_sessions.is_some())"), "the rule follows the sessions");
+        assert!(src.contains("if let Some(sessions) = shop_sessions {"), "and so does the tool");
+        assert!(src.contains("\"ask_shops\" => shop_desk,"), "and nothing else decides it");
+        assert_eq!(src.matches("crate::shops::ask_shops(").count(), 1, "the desk is built in one place");
+    }
+
+    #[test]
     fn the_run_loop_hands_one_observer_to_the_agent_build() {
         let src = include_str!("run.rs");
         let src = &src[..src.find("#[cfg(test)]").expect("the tests must come last")];
-        assert!(src.contains("build_agent(&core.deps, run, &facts, watch_to, observer.clone())"), "the observer must reach build_agent");
+        assert!(src.contains("build_agent(&core.deps, run, &facts, watch_to, shops.clone(), observer.clone())"), "the observer must reach build_agent");
+        // Who is offered the shop desk is the loop's to work out too: it
+        // takes the account's identities, which are in the store.
+        assert!(src.contains("let shops = core.shop_desk_for(account_id).await;"), "the shop desk is offered by the account");
         // And where a watch may be delivered is worked out by the loop,
         // off the runtime's threads, and handed in beside it.
         assert!(src.contains("let watch_to = crate::watch::deliver_to(&core.deps.store, run).await;"), "the watch tools need their address");

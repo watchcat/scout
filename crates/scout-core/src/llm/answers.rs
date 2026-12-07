@@ -27,7 +27,7 @@ pub fn kept_for(role: Role) -> Option<Duration> {
         Role::Page | Role::Extract => Some(DAY),
         Role::Photo => Some(30 * DAY),
         Role::Delivery => Some(7 * DAY),
-        Role::Main | Role::Flight | Role::WrapUp | Role::Title | Role::Continuation => None,
+        Role::Main | Role::Flight | Role::Shop | Role::WrapUp | Role::Title | Role::Continuation => None,
     }
 }
 

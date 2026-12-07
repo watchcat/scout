@@ -8,6 +8,7 @@ mod agent;
 mod flights;
 mod llm;
 mod observer;
+mod shops;
 mod specialist;
 mod store;
 mod tools;
@@ -49,4 +50,11 @@ pub mod vision;
 /// page. This is the whole of what crosses that line.
 pub mod render {
     pub use crate::tools::browser::{find_chrome, BrowserError, Renderer, RENDER_TIMEOUT};
+}
+
+/// The browser pod's sessions as Scout asks for them, for the pod's own
+/// tests: the two sides of that call are in two crates, and one test over
+/// a real socket holds them to each other.
+pub mod pod_sessions {
+    pub use crate::tools::sessions::{Action, Outline, SessionError, Sessions, Step};
 }

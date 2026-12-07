@@ -16,6 +16,7 @@ pub mod purchases;
 pub mod refusal;
 pub mod reminders;
 pub mod secondhand;
+pub mod sessions;
 pub mod shown;
 pub mod trips;
 pub mod watch;

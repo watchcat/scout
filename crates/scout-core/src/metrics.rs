@@ -169,6 +169,7 @@ pub struct Metrics {
     search_results: Counter,
     model_tokens: Counter,
     delivery_terms: Counter,
+    shop_pages: Counter,
     compared_offers: Counter,
     model_calls: Counter,
     model_call_tokens: Counter,
@@ -204,6 +205,7 @@ impl Default for Metrics {
             search_results: Counter::new(&["source", "outcome"]),
             model_tokens: Counter::new(&["kind"]),
             delivery_terms: Counter::new(&["outcome"]),
+            shop_pages: Counter::new(&["outcome"]),
             compared_offers: Counter::new(&["shipping"]),
             model_calls: Counter::new(&["role", "provider", "model", "outcome"]),
             model_call_tokens: Counter::new(&["role", "provider", "model", "kind"]),
@@ -378,6 +380,15 @@ impl Metrics {
         self.delivery_terms.add(&[outcome]);
     }
 
+    /// One page the shop desk was asked to read in a browser: `offer` when
+    /// a page wrote the price reported, `unverified` when none did,
+    /// `nothing` when the run reported no price, `refused` when the pod
+    /// would not open the address or the session was over at its first
+    /// page, `failed` when no session could be opened. No host, as above.
+    pub fn shop_page(&self, outcome: &str) {
+        self.shop_pages.add(&[outcome]);
+    }
+
     /// Offers `compare_prices` ranked, `n` of them, by where their
     /// shipping came from: `offer` when the model handed it over,
     /// `delivery_page` when the shop's kept terms gave it, `unknown` when
@@ -407,6 +418,7 @@ impl Metrics {
         self.search_calls.render(&mut out, "scout_search_calls_total", "search_web calls, by how many Kagi queries each spent.");
         self.model_tokens.render(&mut out, "scout_model_tokens_total", "Tokens the model reported for runs, by kind: input, cached (the part of input served from the provider's cache), output.");
         self.delivery_terms.render(&mut out, "scout_delivery_terms_total", "Shops whose delivery terms a comparison wanted, by what came of it: kept (answered from the table), what a read made of the shop's page (terms, not_delivered, depends, silent, no_page, unread), spent (past the request's allowance of new shops) or late (the read outran its deadline); and no_country, once a comparison that had offers to ask about when the profile names no delivery country.");
+        self.shop_pages.render(&mut out, "scout_shop_desk_pages_total", "Pages the shop desk was asked to read in a browser, by what came of it: offer (a page wrote the price reported), unverified (none did), nothing (no price reported), refused (the address is one no session opens, or the session was over at its first page), failed (no session could be opened).");
         self.compared_offers.render(&mut out, "scout_compared_offers_total", "Offers compare_prices ranked, by where their shipping came from: offer (the model handed it over), delivery_page (the shop's kept terms) or unknown.");
         self.search_results.render(&mut out, "scout_search_results_total", "Hits from search_web calls, by source (kagi_N is the Nth query, kagi_1 the user's own) and what became of them: kept for the model, a duplicate of an earlier entry, or cut for want of room.");
         self.model_calls.render(&mut out, "scout_model_calls_total", "Model calls, one per target tried, by role, provider, model and how each ended: ok, cached, empty (all reasoning, nothing said), failed, timeout.");
@@ -714,6 +726,11 @@ mod tests {
     #[test]
     fn a_delivery_read_and_a_compared_offer_are_counted_without_a_host() {
         let m = Metrics::default();
+        m.shop_page("offer");
+        m.shop_page("offer");
+        m.shop_page("refused");
+        let shown = m.render();
+        assert!(shown.contains("scout_shop_desk_pages_total{outcome=\"offer\"} 2") && shown.contains("scout_shop_desk_pages_total{outcome=\"refused\"} 1"), "{shown}");
         m.delivery_terms("kept");
         m.delivery_terms("terms");
         m.delivery_terms("terms");

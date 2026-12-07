@@ -211,10 +211,21 @@ impl Core {
             "flight search"
         );
 
+        // The pod's sessions, for the shop desk, where the desk is on for
+        // anyone. `Config` has already refused a desk with no pod.
+        let sessions = match (&cfg.browser_url, cfg.shop_desk) {
+            (Some(pod), desk) if desk != crate::config::ShopDesk::Off => {
+                Some(crate::tools::sessions::Sessions::at(pod).map_err(|e| anyhow::anyhow!("the browser pod's sessions: {e}"))?)
+            }
+            _ => None,
+        };
+        tracing::info!(shop_desk = ?cfg.shop_desk, "shop desk");
+
         let web = crate::net_guard::OpenWeb::new(Duration::from_secs(30))?;
         let http_for_ignav = http.clone();
         let deps = AgentDeps {
             gateway,
+            sessions,
             kagi,
             renderer,
             bol,
@@ -311,6 +322,19 @@ impl Core {
 
     pub fn is_admin(&self, id: crate::ids::TelegramId) -> bool {
         is_admin_id(&self.cfg.admin_user_ids, id.0)
+    }
+
+    /// The pod's sessions when the shop desk is offered to this account,
+    /// and nothing when it is not: off, or on for admins and this is none.
+    /// An account whose identities cannot be read is not an admin.
+    pub(crate) async fn shop_desk_for(&self, account_id: i64) -> Option<crate::tools::sessions::Sessions> {
+        let sessions = self.deps.sessions.clone()?;
+        let offered = match self.cfg.shop_desk {
+            crate::config::ShopDesk::Off => false,
+            crate::config::ShopDesk::All => true,
+            crate::config::ShopDesk::Admins => self.is_admin_account(account_id).await.unwrap_or(false),
+        };
+        offered.then_some(sessions)
     }
 
     /// Whether any Telegram identity on this account is an admin. The web
@@ -1175,6 +1199,43 @@ mod tests {
         let member = store.account_for_telegram(222).unwrap();
         assert!(core.is_admin_account(admin).await.unwrap());
         assert!(!core.is_admin_account(member).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_shop_desk_is_offered_to_nobody_to_admins_or_to_all_as_it_is_set() {
+        use crate::config::ShopDesk;
+        let dir = tempfile::tempdir().unwrap();
+        let core_with = |name: &str, desk: ShopDesk, pod: bool| {
+            let mut cfg = crate::config::Config::for_test(dir.path().join(name).to_str().unwrap());
+            cfg.shop_desk = desk;
+            cfg.browser_url = pod.then(|| url::Url::parse("http://scout-browser:8091").unwrap());
+            Core::start(cfg, None).unwrap()
+        };
+        let accounts = |core: &Core| {
+            let store = core.store();
+            // 111 is allowed and, being first, the admin.
+            (store.account_for_telegram(111).unwrap(), store.account_for_telegram(222).unwrap())
+        };
+
+        let off = core_with("off.duckdb", ShopDesk::Off, true);
+        let (admin, member) = accounts(&off);
+        assert!(off.shop_desk_for(admin).await.is_none() && off.shop_desk_for(member).await.is_none());
+
+        let admins = core_with("admins.duckdb", ShopDesk::Admins, true);
+        let (admin, member) = accounts(&admins);
+        assert!(admins.shop_desk_for(admin).await.is_some());
+        assert!(admins.shop_desk_for(member).await.is_none(), "a member is not offered what is the admins'");
+        assert!(admins.shop_desk_for(987_654).await.is_none(), "nor is an account nobody has");
+
+        let all = core_with("all.duckdb", ShopDesk::All, true);
+        let (admin, member) = accounts(&all);
+        assert!(all.shop_desk_for(admin).await.is_some() && all.shop_desk_for(member).await.is_some());
+
+        // `Config` refuses a desk with no pod; a core handed one all the
+        // same has no sessions to offer, and offers none.
+        let no_pod = core_with("nopod.duckdb", ShopDesk::All, false);
+        let (admin, _) = accounts(&no_pod);
+        assert!(no_pod.shop_desk_for(admin).await.is_none());
     }
 
     #[test]

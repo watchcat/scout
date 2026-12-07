@@ -102,7 +102,8 @@ async fn run_with(
         tokio::task::spawn_blocking(move || store.list_facts(account_id)).await??
     };
     let watch_to = crate::watch::deliver_to(&core.deps.store, run).await;
-    let agent = build_agent(&core.deps, run, &facts, watch_to, observer.clone());
+    let shops = core.shop_desk_for(account_id).await;
+    let agent = build_agent(&core.deps, run, &facts, watch_to, shops.clone(), observer.clone());
     // History comes from the conversation the caller opened, so an
     // in-flight run always reads and writes that thread and never anyone
     // else's — the isolation the (chat, user) map used to provide.
@@ -367,7 +368,7 @@ async fn run_with(
         // the prices it confirmed. A desk's report is not in them, being a
         // tool's result, so it is handed over beside them.
         let notes = wrap_up_notes(&thinking, &streamed, &observer.reports());
-        let wrap_up = wrap_up_agent(&core.deps, &facts, account_id, observer);
+        let wrap_up = wrap_up_agent(&core.deps, &facts, account_id, shops.is_some(), observer);
         let asked = format!(
             "{WRAP_UP_NOTE}\nTell the user briefly that {reason}, then give the answer.\n\n\
              Your research notes so far:\n{notes}"

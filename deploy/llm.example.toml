@@ -39,8 +39,9 @@ cheap = ["second", "m3"]
 
 # Which tier a role starts on, and optionally one to fall to. `main` is
 # required, and is what every role not named here uses. The roles: main,
-# flight, wrap_up, title, continuation, extract, photo, page, delivery.
-# main and flight need a target that can do tools; photo and page, images.
+# flight, shop, wrap_up, title, continuation, extract, photo, page,
+# delivery. main, flight and shop need a target that can do tools; photo
+# and page, images. shop is the shop desk's: about 83,000 tokens a page.
 [role.main]
 default = "standard"
 

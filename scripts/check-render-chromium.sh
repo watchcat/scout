@@ -114,7 +114,7 @@ echo "==> The sessions' tests, held as the pod holds a session"
 # 62 tests of 190 on the node, 2026-12-06; arm64's started all the same).
 held() {
     docker run --rm --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --read-only \
-        --tmpfs /tmp:exec,size=512m --tmpfs /home/scout:size=256m,mode=1777 --memory 1536m \
+        --tmpfs /tmp:exec,size=512m --tmpfs /home/scout:size=256m,mode=1777 --memory 2048m \
         -e HOME=/home/scout -e SCOUT_REQUIRE_CHROME=1 "$@"
 }
 if ! held "$image" scout-browser-tests --test-threads=4 --skip a_chrome_is_named_by_where_it_is; then

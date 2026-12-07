@@ -161,7 +161,7 @@ fn the_browser_pod_holds_no_secret_no_token_and_cannot_write_its_root() {
     // A port of the pod's network, not the node's.
     assert_eq!(browser["ports"], yaml("[{ name: browser, containerPort: 8091 }]"));
     assert_eq!(browser["volumeMounts"], yaml("[{ name: tmp, mountPath: /tmp }, { name: home, mountPath: /home/scout }]"));
-    assert_eq!(browser["resources"]["limits"], yaml("{ memory: 1536Mi }"));
+    assert_eq!(browser["resources"]["limits"], yaml("{ memory: 2Gi }"));
 }
 
 #[test]
@@ -171,6 +171,10 @@ fn scout_asks_the_pod_by_its_service_and_nothing_else_reaches_it() {
     assert_eq!(service["spec"], yaml("{ selector: { app: scout-browser }, ports: [{ name: browser, port: 8091, targetPort: browser }] }"));
     let scout = read("deploy/k8s/deployment.yaml");
     assert!(scout.contains(r#"{ name: SCOUT_BROWSER_URL, value: "http://scout-browser:8091" }"#), "Scout's pod does not name the browser pod");
+    // The shop desk is the admins' until someone decides otherwise, here
+    // and nowhere quieter: `all` is a quarter of a million tokens a call
+    // for anyone who asks.
+    assert!(scout.contains("{ name: SHOP_DESK, value: admins }"), "the shop desk is not the admins' alone");
 }
 
 #[test]

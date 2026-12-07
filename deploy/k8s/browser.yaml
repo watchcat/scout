@@ -81,9 +81,11 @@ spec:
             failureThreshold: 3
           resources:
             requests: { cpu: 100m, memory: 256Mi }
-            # Two renders at a few hundred MB each, and the memory-backed
-            # /tmp below counts against this too.
-            limits: { memory: 1536Mi }
+            # Two renders at a few hundred MB each and, with the shop
+            # desk, three sessions at once, each a Chrome of its own for as
+            # long as it is open; the memory-backed /tmp below counts
+            # against this too.
+            limits: { memory: 2Gi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

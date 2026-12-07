@@ -13,8 +13,10 @@
 //! spec describes
 //! (`docs/superpowers/specs/2026-11-17-price-watch-and-shop-browsing-design.md`).
 //! They are served in the pod as well, where only Scout's pod can reach
-//! them, and nothing calls them yet: that is the card "The shop desk", and
-//! "Before anything calls this" below is what is owed first.
+//! them, and Scout's shop desk is what calls them (`ask_shops`,
+//! `scout-core`'s `shops.rs`): one session a product page, to read a price
+//! the page shows only after a choice. "Before anything calls this" below
+//! is what was known to be missing or untried when it began to.
 //!
 //! A session is opened on one page of one shop, in a Chrome of its own
 //! behind `scout_core::net_guard`. Six actions (`read`, `click`, `type`,
@@ -78,13 +80,13 @@
 //!   against the image's Chromium, held as the pod holds a session: its
 //!   user, no capability, a root that cannot be written, the runtime's
 //!   default seccomp profile (`scripts/check-render-chromium.sh`,
-//!   2026-12-06, Debian's Chromium 156 in docker on a laptop; `--on-node`
-//!   runs the same on the node a deploy builds on, and has not been run).
+//!   2026-12-06, Debian's Chromium 156 in docker on a laptop; and, with
+//!   `--on-node`, 191 of 191 on the node a deploy builds on, the pod's own
+//!   156.0.8078.108 on x86_64).
 //!   A Chrome started there without `--no-sandbox` was gone before it
 //!   answered, so a session passes it, and `--disable-dev-shm-usage`, as
 //!   the render does. `check-browser-fence.sh` opens a session in the pod
-//!   after every deploy and says whether it did; it fails nothing until
-//!   something calls one.
+//!   after every deploy, and a deploy fails when it does not open.
 //! - **One session has opened a public page**, by hand:
 //!   `scout-browser probe session https://example.com/` against a server
 //!   on a laptop (2026-12-06, Chrome 158). Every test serves its own pages

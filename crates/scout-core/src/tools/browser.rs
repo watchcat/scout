@@ -70,6 +70,9 @@ fn is_challenge(html: &str) -> bool {
         // without this it reads as a page that simply had nothing on it.
         "please wait for verification",
         "verifying you are human",
+        // hornbach.nl's, 3 KB with HTTP 200: too long for a shell, and it
+        // says nothing a refusal is known by.
+        "client challenge",
     ]
     .iter()
     .any(|m| title.contains(m))
@@ -817,6 +820,31 @@ mod tests {
         // A real thread title from the same subreddit must not match.
         let real = "<html><head><title>Who’s got the CM-15? : teenageengineering\
                     </title></head><body>comments</body></html>";
+        assert!(!is_challenge(real));
+    }
+
+    #[test]
+    fn hornbachs_wall_is_a_challenge_despite_answering_200() {
+        // What www.hornbach.nl served a plain GET of a product page on
+        // 2026-12-08 and again on 2026-12-09: HTTP 200 and 3,038 bytes, so
+        // not a shell by its size, and no phrase a refusal is known by. It
+        // was handed over as the product page, with no browser sent after
+        // it, and the links given from it were never opened.
+        let wall = format!(
+            "<!DOCTYPE html><html lang=\"en\"><head><title>Client Challenge</title></head><body>\
+             <noscript><span class=\"noscript-span\">JavaScript is disabled in your browser.</span>\
+             <p>Please enable JavaScript to proceed.</p></noscript>\
+             <div id=\"loading-error\" role=\"alert\">A required part of this site couldn’t load.\
+             </div>{}</body></html>",
+            "<!-- as long as the one served -->".repeat(80)
+        );
+        assert!(wall.len() > 2048, "the page served is no shell: {}", wall.len());
+        assert!(is_challenge(&wall));
+        assert!(looks_unrendered(&wall));
+
+        // A product that has the word in its name is still a product.
+        let real = "<html><head><title>Rubik's Speed Challenge Cube 3x3 kopen! | HORNBACH\
+                    </title></head><body>product</body></html>";
         assert!(!is_challenge(real));
     }
 

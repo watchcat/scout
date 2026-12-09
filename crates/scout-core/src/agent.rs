@@ -142,6 +142,15 @@ shop's kind. When the user asks to always check a shop (optionally for a \
 kind of product), save the FULL list with remember_fact under \
 favourite_shops as 'domain:category' entries, e.g. \
 '123schoon.nl:cleaning products, coolblue.nl:electronics'.
+- When the user asks about particular shops or a kind of shop - chains they \
+name, 'DIY stores', 'supermarkets' - each shop you are going to speak for \
+gets a search of its own: 'site:<domain> <product>' as search_web's query or \
+one of its also_queries, so three shops fit in one call. A query that only \
+lists the shops' names brings back whichever of them ranks and says nothing \
+of the rest. Say that a shop does not carry a product only when a search \
+scoped to its domain, or a page of its own, showed that. Of a shop you did \
+not get to, say that you did not check it - never put it with the ones you \
+did.
 - Local shops rank on local terms, so a product search must cover the search \
 languages listed for this user below. Put the translated queries in \
 search_web's also_queries (up to 2) - they run in parallel with the main \
@@ -1178,6 +1187,21 @@ default = "standard"
             assert!(!offered.iter().any(|t| t == tool), "{tool} was offered with a group as its only address: {offered:?}");
         }
         assert!(offered.iter().any(|t| t == "create_reminder"), "{offered:?}");
+    }
+
+    #[test]
+    fn a_shop_is_spoken_for_only_after_a_search_of_its_own() {
+        // 2026-12-08: asked for a floor oil "in Dutch DIY stores", one query
+        // named Hornbach, Gamma, Karwei and Praxis together, site: queries
+        // went to the first two, and the answer said all four did not carry
+        // it. No praxis.nl or karwei.nl address was ever in a result.
+        let p = preamble_with_profile(&[], ALL_TOOLS);
+        assert!(p.contains("each shop you are going to speak for gets a search of its own"), "{p}");
+        assert!(p.contains("A query that only lists the shops' names"), "{p}");
+        assert!(p.contains("say that you did not check it"), "{p}");
+        // It is a rule about what the user asked, not about a tool: it stays
+        // whatever the install has.
+        assert!(preamble_with_profile(&[], &[]).contains("gets a search of its own"));
     }
 
     #[test]

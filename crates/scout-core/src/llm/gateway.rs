@@ -57,6 +57,16 @@ impl Gateway {
         Arc::new(Self { routes, limits, store, breaker, chooser })
     }
 
+    /// Who the pages `fetch_page` reads in one run are put to, where the
+    /// routes file asks for that. The run's trace does not go with it: a
+    /// run's event channel closes when the run ends, and an answer that
+    /// comes after must not hold it open.
+    pub(crate) fn page_judge(self: &Arc<Self>, mut ctx: Ctx) -> Option<PageJudge> {
+        let chooser = self.chooser.clone().filter(|chooser| chooser.pages)?;
+        ctx.observer = None;
+        Some(PageJudge { chooser, store: self.store.clone(), ctx })
+    }
+
     /// The gateway a routes file describes, its chooser included.
     pub fn from_layout(layout: &super::Layout, store: Option<Store>) -> anyhow::Result<Arc<Self>> {
         let chooser = layout.chooser.as_ref().map(Chooser::new);
@@ -86,6 +96,57 @@ impl Gateway {
 }
 
 /// rig's model, as Scout's agents see it: a role's targets behind one type.
+/// The name a judged page's rows and counts go by, where a run's go by
+/// its role.
+pub(crate) const PAGE_ROLE: &str = "fetch_page";
+
+/// Puts a page `fetch_page` read to the chooser, in shadow: the question
+/// goes behind the request's back and its answer is written down, next to
+/// what `fetch_page`'s own rules took the page for. Nothing waits for it
+/// and nothing is done with it.
+#[derive(Clone)]
+pub(crate) struct PageJudge {
+    chooser: Arc<Chooser>,
+    store: Option<Store>,
+    ctx: Ctx,
+}
+
+impl PageJudge {
+    /// `rules` is what the rules took the page for — one of
+    /// `chooser::PAGE_KINDS` — and `host` is where it was read, which is
+    /// logged here and sent nowhere.
+    pub(crate) fn note(&self, rules: &'static str, host: &str, text: &str) {
+        let (this, host, text) = (self.clone(), host.to_string(), text.to_string());
+        tokio::spawn(async move {
+            let asked = this.chooser.ask_page(&text).await;
+            let said = asked.tier.as_deref().unwrap_or("none");
+            let reason = asked.reason.unwrap_or("shadow");
+            this.ctx.metrics.model_choice(PAGE_ROLE, said, reason);
+            tracing::info!(host = %host, rules, said, confidence = asked.confidence, outcome = reason, chars = text.chars().count(), "a page was put to the chooser");
+            let Some(store) = this.store.clone() else { return };
+            let row = ModelChoiceRow {
+                run_id: this.ctx.run_id,
+                account_id: this.ctx.account_id,
+                asked_at: now_text(),
+                role: PAGE_ROLE.to_string(),
+                mode: "shadow".to_string(),
+                default_tier: rules.to_string(),
+                tier: asked.tier.clone(),
+                confidence: asked.confidence,
+                scores: asked.scores.clone(),
+                used: false,
+                reason: Some(reason.to_string()),
+                took_ms: asked.took.as_millis().min(i64::MAX as u128) as i64,
+                input_tokens: i64::try_from(asked.input_tokens).unwrap_or(i64::MAX),
+                cost_usd: asked.cost_usd,
+            };
+            if let Err(e) = crate::core::blocking(move || store.record_model_choice(&row)).await {
+                tracing::warn!(error = %e, "could not record what a page was taken for");
+            }
+        });
+    }
+}
+
 #[derive(Clone)]
 pub struct GatewayModel {
     gateway: Arc<Gateway>,
@@ -1158,6 +1219,61 @@ pub(super) mod tests {
         let choices = choices_once_written(&store).await;
         let choice = &choices[0];
         assert_eq!((choice.mode.as_str(), choice.tier.as_deref(), choice.used, choice.reason.as_deref()), ("shadow", Some("cheap"), false, Some("shadow")));
+    }
+
+    /// A Jev that says a page is `kind`.
+    async fn jev_reads_a_page_as(kind: &str, confidence: f64) -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/v1/systemone"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_delay(Duration::from_millis(200)).set_body_json(serde_json::json!({
+                "model": "jev-1.14.0",
+                "answers": { "page": { "type": "choice", "choice": kind, "confidence": confidence, "probabilities": { kind: confidence } } },
+                "usage": { "input_tokens": 120, "output_tokens": 30 },
+            })))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn what_jev_takes_a_page_for_is_written_down_next_to_what_the_rules_did_and_nobody_waits() {
+        let (store, _dir) = store();
+        let jev = jev_reads_a_page_as("bot_check", 0.93).await;
+        let (cheap, standard) = (Scripted::new(&[]), Scripted::new(&[]));
+        let gateway = choosing(&target("cheap", cheap), &target("standard", standard), Chooser::for_tests(&jev.uri(), false), Some(store.clone()));
+        let judge = gateway.page_judge(of_a_run()).expect("the chooser is put pages");
+
+        let started = std::time::Instant::now();
+        judge.note("page", "hornbach.nl", "Client Challenge JavaScript is disabled in your browser.");
+        assert!(started.elapsed() < Duration::from_millis(100), "noting a page does not wait for Jev");
+
+        let rows = choices_once_written(&store).await;
+        let row = &rows[0];
+        assert_eq!((row.role.as_str(), row.mode.as_str(), row.default_tier.as_str(), row.tier.as_deref()), ("fetch_page", "shadow", "page", Some("bot_check")));
+        assert_eq!((row.used, row.reason.as_deref(), row.confidence, row.run_id, row.account_id), (false, Some("shadow"), Some(0.93), Some(9), Some(3)));
+        // What was sent names no shop.
+        let sent = String::from_utf8(jev.received_requests().await.unwrap()[0].body.clone()).unwrap();
+        assert!(!sent.contains("hornbach.nl"), "{sent}");
+    }
+
+    #[tokio::test]
+    async fn an_unsure_answer_about_a_page_is_written_down_as_unsure() {
+        let (store, _dir) = store();
+        let jev = jev_reads_a_page_as("gone", 0.3).await;
+        let gateway = choosing(&target("cheap", Scripted::new(&[])), &target("standard", Scripted::new(&[])), Chooser::for_tests(&jev.uri(), false), Some(store.clone()));
+        gateway.page_judge(of_a_run()).unwrap().note("blocked", "shop.example", "Not here any more.");
+        let rows = choices_once_written(&store).await;
+        assert_eq!((rows[0].default_tier.as_str(), rows[0].tier.as_deref(), rows[0].reason.as_deref(), rows[0].used), ("blocked", Some("gone"), Some("unsure"), false));
+    }
+
+    #[tokio::test]
+    async fn no_page_is_put_to_a_chooser_that_was_not_given_pages_or_where_there_is_none() {
+        let spec = crate::llm::config::ChooserSpec { pages: false, ..Chooser::spec_for_tests("https://jev.example", false) };
+        let gateway = choosing(&target("cheap", Scripted::new(&[])), &target("standard", Scripted::new(&[])), Chooser::new(&spec), None);
+        assert!(gateway.page_judge(of_a_run()).is_none());
+        let plain = Gateway::build(Routes::choosing(HashMap::new(), HashMap::new()), Limits::for_tests(), None, None);
+        assert!(plain.page_judge(of_a_run()).is_none());
     }
 
     #[tokio::test]

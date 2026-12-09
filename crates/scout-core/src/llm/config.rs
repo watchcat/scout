@@ -34,6 +34,10 @@ pub struct ChooserSpec {
     /// Whether a run goes where the chooser says. Otherwise the answer is
     /// only written down: shadow.
     pub live: bool,
+    /// Whether the short pages `fetch_page` reads are put to the chooser
+    /// too, to be told what they are. Shadow only: the answer is written
+    /// down and the page goes where `fetch_page`'s own rules send it.
+    pub pages: bool,
     pub base_url: String,
     pub api_key: String,
     pub model: String,
@@ -115,6 +119,7 @@ struct RoleToml {
 #[serde(deny_unknown_fields)]
 struct ChooserToml {
     mode: String,
+    pages: Option<String>,
     key_env: String,
     base_url: Option<String>,
     model: Option<String>,
@@ -172,6 +177,15 @@ impl Layout {
                     "on" => Some(true),
                     other => bail!("[chooser] mode = {other:?}; it is off, shadow or on"),
                 };
+                let pages = match c.pages.as_deref() {
+                    None | Some("off") => false,
+                    Some("shadow") => true,
+                    Some("on") => bail!("[chooser] pages = \"on\": a page is only judged in shadow so far; it is off or shadow"),
+                    Some(other) => bail!("[chooser] pages = {other:?}; it is off or shadow"),
+                };
+                if pages && live.is_none() {
+                    bail!("[chooser] pages = \"shadow\" with mode = \"off\": there is no chooser to put a page to");
+                }
                 match live {
                     None => None,
                     Some(live) => {
@@ -198,6 +212,7 @@ impl Layout {
                         }
                         Some(ChooserSpec {
                             live,
+                            pages,
                             base_url,
                             api_key,
                             model: c.model.unwrap_or_else(|| "jev-latest".to_string()),
@@ -354,6 +369,7 @@ choose_from = ["cheap", "standard"]
         let chooser = layout.chooser.expect("the file names a chooser");
 
         assert!(!chooser.live, "shadow only records");
+        assert!(!chooser.pages, "pages are put to it only where the file says so");
         assert_eq!((chooser.api_key.as_str(), chooser.base_url.as_str(), chooser.model.as_str()), ("jk", "https://api.typesafe.ai", "jev-latest"));
         assert!((chooser.confidence - 0.7).abs() < 1e-9);
         assert_eq!(chooser.timeout, Duration::from_millis(1000));
@@ -361,6 +377,21 @@ choose_from = ["cheap", "standard"]
         assert_eq!(chooser.describe["cheap"], "A short or simple request.");
         assert_eq!(layout.roles["main"].choose_from, vec!["cheap".to_string(), "standard".to_string()]);
         assert!(layout.roles["title"].choose_from.is_empty());
+    }
+
+    #[test]
+    fn pages_are_put_to_the_chooser_where_the_file_says_shadow_and_nowhere_else() {
+        let with = |pages: &str| Layout::parse(&chosen("").replace("mode = \"shadow\"", &format!("mode = \"shadow\"\npages = \"{pages}\"")), &keys_with_jev);
+        assert!(with("shadow").unwrap().chooser.unwrap().pages);
+        assert!(!with("off").unwrap().chooser.unwrap().pages);
+        // Acting on the answer is not built: asking for it is a mistake
+        // said at start-up, not a setting quietly taken for shadow.
+        let on = format!("{:#}", with("on").unwrap_err());
+        assert!(on.contains("only judged in shadow"), "{on}");
+        assert!(format!("{:#}", with("yes").unwrap_err()).contains("off or shadow"));
+        // And with the chooser off there is nobody to ask.
+        let off = chosen("").replace("mode = \"shadow\"", "mode = \"off\"\npages = \"shadow\"");
+        assert!(format!("{:#}", Layout::parse(&off, &keys_with_jev).unwrap_err()).contains("no chooser"));
     }
 
     #[test]

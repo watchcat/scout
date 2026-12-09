@@ -55,7 +55,8 @@ fallback = "standard"
 # user's message, with any note Scout's channel put around it — and up to
 # four earlier turns, each cut short. For the flight desk it is the brief
 # the main model wrote, which can repeat what the profile says. Never the
-# system prompt, never a tool's result.
+# system prompt, never a tool's result — but for the pages below, where
+# `pages` asks for them.
 #
 #   mode = "shadow"  asks and writes the answer down; the run goes where
 #                    it always did. Start here, and read
@@ -65,11 +66,24 @@ fallback = "standard"
 #                    `timeout_ms`. Otherwise to the role's default tier.
 #   mode = "off"     the same as leaving this out.
 #
+# The same chooser can be put pages, to be told what they are:
+#
+#   pages = "shadow" every page fetch_page's own rules took for a wall,
+#                    and every short page with no price that they handed
+#                    over, is put to Jev: the page's text, title first,
+#                    cut at 4,000 characters, and never its address. The
+#                    answer — page, bot_check, blocked or gone — is
+#                    written to model_choices under the role fetch_page,
+#                    with what the rules said as default_tier. Nothing
+#                    waits for it and nothing is done with it.
+#   pages = "off"    the same as leaving it out. There is no "on" yet.
+#
 # Every tier in a `choose_from` needs a sentence under [chooser.describe]:
 # it is all Jev knows of the tier.
 #
 #[chooser]
 #mode = "shadow"
+#pages = "shadow"
 #key_env = "JEV_API_KEY"
 #confidence = 0.6       # the default
 #timeout_ms = 1000      # the default

@@ -879,7 +879,13 @@ pub struct FetchPageTool {
     hosts: std::sync::Mutex<Hosts>,
     /// The request's memo of shops' pages, where it has one: see `noting`.
     shops: Option<std::sync::Arc<super::delivery::ShopPages>>,
+    /// Who is told of the pages in doubt, where anybody is: see `judged_by`.
+    judge: Option<Judged>,
 }
+
+/// Told of a page `fetch_page` read: what its rules took the page for (one
+/// of `llm::PAGE_KINDS`), the host it was read at, and its text.
+pub(crate) type Judged = std::sync::Arc<dyn Fn(&'static str, &str, &str) + Send + Sync>;
 
 /// What this request has learnt of the hosts it asked, each keyed as
 /// `host_key` writes it.
@@ -923,7 +929,35 @@ impl FetchPageTool {
             seen: std::sync::Mutex::new(std::collections::HashMap::new()),
             hosts: std::sync::Mutex::new(Hosts::default()),
             shops: None,
+            judge: None,
         }
+    }
+
+    /// Has `judge` told of every page in doubt: the ones the rules took
+    /// for a wall, and the short ones with no price that they handed over
+    /// as pages (hornbach.nl's bot check was one, on 2026-12-08, before
+    /// its title was known). It is told and nothing more: what the tool
+    /// answers is the rules' alone.
+    pub(crate) fn judged_by(mut self, judge: Option<Judged>) -> Self {
+        self.judge = judge;
+        self
+    }
+
+    /// Tells the judge of a page read at `at`, where there is a judge and
+    /// a text to speak of.
+    fn put(&self, rules: &'static str, at: &Url, text: &str) {
+        if let (Some(judge), Some(host), false) = (&self.judge, host_key(at), text.trim().is_empty()) {
+            judge(rules, &host, text);
+        }
+    }
+
+    /// A page handed over, of which the judge is told when it is in doubt.
+    fn handed_over(&self, key: String, from: &Url, page: PageContent) -> PageContent {
+        let priced = page.product.as_ref().is_some_and(|p| p.price.is_some());
+        if !priced && super::refusal::is_short(&page.text) {
+            self.put("page", from, &page.text);
+        }
+        self.remember(key, from, page)
     }
 
     /// Notes for the delivery desk of the same request where each page
@@ -1138,6 +1172,8 @@ impl Tool for FetchPageTool {
             Some(_) if super::browser::is_challenge_page(&body) => Some(Wall::BotCheck),
             _ => None,
         };
+        // The text the wall was read in, for whoever judges pages.
+        let mut shown = plain.as_ref().filter(|_| wall.is_some()).map(|page| page.text.clone());
 
         // Plain HTTP could not read this page; a real browser sometimes can.
         // `answered` is a browser that came back with anything at all: one
@@ -1159,13 +1195,15 @@ impl Tool for FetchPageTool {
                         // ordinary page of the shop, 9 KB of it.
                         tracing::info!(url = %url, "the browser was shown a block notice");
                         wall = Some(Wall::Notice);
+                        shown = Some(page.text);
                     } else if super::browser::looks_unrendered(&html) {
                         tracing::info!(url = %url, "render produced no usable page");
-                        if super::browser::is_challenge_page(&html) {
-                            wall = wall.or(Some(Wall::BotCheck));
+                        if super::browser::is_challenge_page(&html) && wall.is_none() {
+                            wall = Some(Wall::BotCheck);
+                            shown = Some(page.text);
                         }
                     } else {
-                        return Ok(self.remember(key, &landed, page));
+                        return Ok(self.handed_over(key, &landed, page));
                     }
                 }
                 Err(e) => tracing::warn!(url = %url, error = %e, "render failed"),
@@ -1177,6 +1215,11 @@ impl Tool for FetchPageTool {
         // what the model called it, unless a redirect took the request to
         // another: reddit's old interface is still reddit to whoever asked.
         if let Some(wall) = wall {
+            let rules = match wall {
+                Wall::BotCheck => "bot_check",
+                Wall::Notice => "blocked",
+            };
+            self.put(rules, &landed, shown.as_deref().unwrap_or_default());
             let named = if host_key(&landed) == host_key(&fetched) { &url } else { &landed };
             return Err(self.unreadable(&landed, named, wall, self.renderer.is_none() || answered));
         }
@@ -1189,7 +1232,7 @@ impl Tool for FetchPageTool {
         // What is left is the plain answer. Where a browser was wanted for
         // it, none filled it: see `PageContent::unrendered`.
         page.unrendered = worth_rendering(Some(status.as_u16()), &body, Some(&page));
-        Ok(self.remember(key, &landed, page))
+        Ok(self.handed_over(key, &landed, page))
     }
 }
 
@@ -2210,6 +2253,90 @@ mod tests {
             assert!(said.contains(NOTICE_SAID), "{status}: {said}");
             assert!(said.contains("do not open more pages"), "{status}: {said}");
             assert!(!opened, "{status}: the browser answered, so nobody is left to ask");
+        }
+    }
+
+    /// What a judge was told: the rules' word, the host, the text.
+    type Told = std::sync::Arc<std::sync::Mutex<Vec<(&'static str, String, String)>>>;
+
+    /// A judge that keeps what it is told.
+    fn keeping() -> (Judged, Told) {
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = told.clone();
+        let judge: Judged = std::sync::Arc::new(move |rules, host: &str, text: &str| kept.lock().unwrap().push((rules, host.to_string(), text.to_string())));
+        (judge, told)
+    }
+
+    /// A shop's own page for a product it no longer sells: HTTP 200, too
+    /// long for a shell, a sentence of text and no price.
+    fn sold_out_for_good() -> String {
+        format!(
+            "<html><head><title>Niet gevonden | Shop</title></head><body><p>Dit artikel is niet meer \
+             beschikbaar.</p>{}</body></html>",
+            "<!-- the shop's scripts and styles -->".repeat(80)
+        )
+    }
+
+    #[tokio::test]
+    async fn a_short_page_with_no_price_is_handed_over_as_ever_and_the_judge_is_told_of_it_once() {
+        let server = serving(200, &sold_out_for_good()).await;
+        let (judge, told) = keeping();
+        let tool = tool_with(&server, None).judged_by(Some(judge));
+        let url = format!("{}/p/1", server.uri());
+
+        let page = tool.call(FetchArgs { url: url.clone() }).await.unwrap();
+        // What a tool with no judge answers, to the letter.
+        let plain = tool_with(&server, None).call(FetchArgs { url: url.clone() }).await.unwrap();
+        assert_eq!(serde_json::to_string(&page).unwrap(), serde_json::to_string(&plain).unwrap());
+
+        // Asked for again in the request, it comes from the request's
+        // memory and is no second question.
+        tool.call(FetchArgs { url }).await.unwrap();
+        let told = told.lock().unwrap();
+        assert_eq!(told.len(), 1, "{told:?}");
+        let (rules, host, text) = &told[0];
+        assert_eq!((*rules, host.as_str()), ("page", "127.0.0.1"));
+        assert_eq!(text, &page.text);
+        assert!(text.contains("niet meer beschikbaar"), "{text}");
+    }
+
+    #[test]
+    fn what_the_rules_take_a_page_for_is_a_kind_the_chooser_is_offered() {
+        let kinds: Vec<&str> = crate::llm::PAGE_KINDS.iter().map(|(kind, _)| *kind).collect();
+        for rules in ["page", "bot_check", "blocked"] {
+            assert!(kinds.contains(&rules), "{rules} is not among {kinds:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_with_a_price_or_a_pageful_of_text_is_not_in_doubt() {
+        let long = format!("<html><head><title>Guide</title></head><body><p>{}</p></body></html>", "How to oil a floor. ".repeat(200));
+        for (body, renderer) in [(product_page(), None), (long, None), (String::new(), answering(&product_page()))] {
+            let server = serving(if body.is_empty() { 403 } else { 200 }, &body).await;
+            let (judge, told) = keeping();
+            tool_with(&server, renderer).judged_by(Some(judge)).call(FetchArgs { url: format!("{}/p/1", server.uri()) }).await.unwrap();
+            assert!(told.lock().unwrap().is_empty(), "{:?}", told.lock().unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_judge_is_told_what_the_rules_took_a_wall_for_and_the_answer_is_the_rules_own() {
+        // The plain answer a notice, the plain answer a challenge with no
+        // browser to send, and a browser shown the notice after a 403.
+        for (status, plain, renderer, rules, said_as, reads) in [
+            (200, block_notice(), None, "blocked", NOTICE_SAID, "blocked"),
+            (200, CHALLENGE.to_string(), None, "bot_check", BOT_CHECK_SAID, "Just a moment"),
+            (403, String::new(), answering(&block_notice()), "blocked", NOTICE_SAID, "blocked"),
+        ] {
+            let server = serving(status, &plain).await;
+            let (judge, told) = keeping();
+            let tool = tool_with(&server, renderer).judged_by(Some(judge));
+            let said = tool.call(FetchArgs { url: format!("{}/p/1", server.uri()) }).await.expect_err("a wall is no page").to_string();
+            assert!(said.contains(said_as), "{status}: {said}");
+            let told = told.lock().unwrap();
+            assert_eq!(told.len(), 1, "{status}: {told:?}");
+            assert_eq!(told[0].0, rules, "{status}");
+            assert!(told[0].2.contains(reads), "{status}: {:?}", told[0].2);
         }
     }
 

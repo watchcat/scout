@@ -16,6 +16,8 @@ mod route;
 mod target;
 
 pub(crate) use config::Layout;
+#[cfg(test)]
+pub(crate) use chooser::PAGE_KINDS;
 pub(crate) use gateway::{Ctx, Gateway, GatewayModel};
 pub(crate) use route::{Role, Routes};
 

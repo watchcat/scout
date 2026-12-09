@@ -821,6 +821,11 @@ pub fn build_agent(
     // The same memo for `watch_price`, which reads a page too: a shop that
     // refused `fetch_page` in this request is not asked again for a watch.
     let shops_for_watches = shops.clone();
+    // Where the routes file asks for it, the chooser is put the pages in
+    // doubt that fetch_page reads, in shadow: see `Gateway::page_judge`.
+    let judge = d.gateway.page_judge(crate::llm::Ctx::of_run(d.metrics, account_id, &observer)).map(|judge| {
+        std::sync::Arc::new(move |rules: &'static str, host: &str, text: &str| judge.note(rules, host, text)) as crate::tools::fetch::Judged
+    });
     let model = d.gateway.model(crate::llm::Role::Main, crate::llm::Ctx::of_run(d.metrics, account_id, &observer));
     let mut builder = rig::agent::AgentBuilder::new(model)
         .preamble(&preamble_with_profile(facts, &available_tools(d, shop_sessions.is_some())))
@@ -829,7 +834,7 @@ pub fn build_agent(
             perplexity: d.perplexity.clone(),
             budget: budget.clone(),
         })
-        .tool(FetchPageTool::new(d.web.clone(), d.renderer.clone()).noting(shops))
+        .tool(FetchPageTool::new(d.web.clone(), d.renderer.clone()).noting(shops).judged_by(judge))
         .tool(SecondhandSearchTool {
             client: d.kagi.clone(),
             web: d.web.clone(),

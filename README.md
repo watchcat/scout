@@ -657,7 +657,12 @@ the only way onto an itinerary is a click on the page.
   in the routes file, in `shadow` as much as in `on`, each run's prompt goes
   to TypeSafe: the message with the notes Scout's channel put around it, or
   the flight desk's brief, which can repeat what the profile says, and up to
-  four earlier turns, cut short. Never the system prompt or a tool's result.
+  four earlier turns, cut short. Never the system prompt or a tool's result,
+  with one exception that is asked for by name: with `pages = "shadow"` the
+  text of a page `fetch_page` read goes too, when its rules took the page for
+  a wall or it is short and has no price. The text only, cut at 4,000
+  characters, and never its address; the answer is written to `model_choices`
+  under the role `fetch_page` and nothing is done with it.
   Without the table nothing is sent. It has been run in `shadow` only; no
   run has yet gone where Jev said.
 - **Failover is between targets you configured.** One provider and one

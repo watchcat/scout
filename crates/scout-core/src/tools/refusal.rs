@@ -66,13 +66,19 @@ fn rule() -> &'static Rule {
 /// Whether a page's text, as `fetch_page` extracts it, is a site refusing
 /// its reader rather than the page: short, and saying so.
 pub fn says_no(text: &str) -> bool {
-    let rule = rule();
-    // Counted no further than the limit: the text may be a whole page.
-    if text.chars().take(rule.max_chars).count() >= rule.max_chars {
+    if !is_short(text) {
         return false;
     }
     let lower = text.to_lowercase();
-    rule.marks.iter().any(|mark| lower.contains(mark))
+    rule().marks.iter().any(|mark| lower.contains(mark))
+}
+
+/// Whether a text is short enough to be a notice and not a page: under
+/// the rule's limit.
+pub fn is_short(text: &str) -> bool {
+    let max = rule().max_chars;
+    // Counted no further than the limit: the text may be a whole page.
+    text.chars().take(max).count() < max
 }
 
 #[cfg(test)]

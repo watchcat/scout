@@ -24,6 +24,8 @@ pub struct Chooser {
     model: String,
     /// Whether a run goes where this says, or the answer is only kept.
     pub live: bool,
+    /// Whether pages are put to it as well; see `ChooserSpec::pages`.
+    pub pages: bool,
     confidence: f64,
     timeout: Duration,
     price_input: f64,
@@ -72,6 +74,7 @@ impl Chooser {
             key: spec.api_key.clone(),
             model: spec.model.clone(),
             live: spec.live,
+            pages: spec.pages,
             confidence: spec.confidence,
             timeout: spec.timeout,
             price_input: spec.price_input,
@@ -80,11 +83,17 @@ impl Chooser {
     }
 
     /// A chooser at `base_url` that knows `cheap` and `standard`, wants
-    /// 0.6, and waits half a second.
+    /// 0.6, waits half a second, and is put pages too.
     #[cfg(test)]
     pub fn for_tests(base_url: &str, live: bool) -> Arc<Self> {
-        Self::new(&ChooserSpec {
+        Self::new(&Self::spec_for_tests(base_url, live))
+    }
+
+    #[cfg(test)]
+    pub fn spec_for_tests(base_url: &str, live: bool) -> ChooserSpec {
+        ChooserSpec {
             live,
+            pages: true,
             base_url: base_url.to_string(),
             api_key: "jk".to_string(),
             model: "jev-latest".to_string(),
@@ -95,7 +104,7 @@ impl Chooser {
                 .into_iter()
                 .map(|(tier, what)| (tier.to_string(), what.to_string()))
                 .collect(),
-        })
+        }
     }
 
     /// Asks which of `options` should serve `role`, given `state`. Never
@@ -103,10 +112,25 @@ impl Chooser {
     pub async fn ask(&self, role: Role, options: &[String], state: serde_json::Value) -> Asked {
         let criteria: serde_json::Map<String, serde_json::Value> =
             options.iter().map(|tier| (tier.clone(), serde_json::json!(self.describe.get(tier)))).collect();
+        self.put("tier", instructions(role), criteria, state).await
+    }
+
+    /// Asks what kind of page `text` is: one of `PAGE_KINDS`. The text is
+    /// all that is sent — not the address it was read at, which says what
+    /// somebody was looking for. Never fails, as `ask` never does.
+    pub async fn ask_page(&self, text: &str) -> Asked {
+        let criteria: serde_json::Map<String, serde_json::Value> = PAGE_KINDS.iter().map(|(kind, what)| (kind.to_string(), serde_json::json!(what))).collect();
+        self.put("page", PAGE_INSTRUCTIONS, criteria, serde_json::json!({ "text": cut(text, MESSAGE_CHARS) })).await
+    }
+
+    /// One question, `named`, whose answer is to be one of `criteria`'s
+    /// keys.
+    async fn put(&self, named: &str, instructions: &str, criteria: serde_json::Map<String, serde_json::Value>, state: serde_json::Value) -> Asked {
+        let options: Vec<String> = criteria.keys().cloned().collect();
         let body = serde_json::json!({
             "model": self.model,
             "state": state,
-            "questions": { "tier": { "type": "choice", "instructions": instructions(role), "criteria": criteria } },
+            "questions": { named: { "type": "choice", "instructions": instructions, "criteria": criteria } },
         });
         let started = Instant::now();
         let sent = tokio::time::timeout(self.timeout, async {
@@ -129,7 +153,7 @@ impl Chooser {
         };
         let input_tokens = reply.usage.map(|used| used.input_tokens).unwrap_or(0);
         let cost_usd = input_tokens as f64 * self.price_input / 1_000_000.0;
-        let Some(answer) = reply.answers.get("tier") else {
+        let Some(answer) = reply.answers.get(named) else {
             return Asked { input_tokens, cost_usd, ..nothing("error") };
         };
         let tier = answer.choice.clone().filter(|tier| options.contains(tier));
@@ -149,6 +173,19 @@ impl Chooser {
         }
     }
 }
+
+/// What a page can be, each with the sentence the chooser reads. `page`
+/// is what `fetch_page` takes every page for that its own rules do not
+/// know, and the other three are what such a page may be instead.
+pub const PAGE_KINDS: [(&str, &str); 4] = [
+    ("page", "The page that was asked for, however little of it there is: a product, a listing, an article, a shop's own information."),
+    ("bot_check", "A check put in front of the page to see that its visitor is a person or a browser: a challenge, a captcha, a request to enable JavaScript or to wait while the browser is verified."),
+    ("blocked", "The site's notice that it will not serve this visitor: access denied or blocked, an address or a country refused, too many requests."),
+    ("gone", "A page saying that what was asked for is not there: not found, removed, or no longer sold."),
+];
+
+const PAGE_INSTRUCTIONS: &str =
+    "This is the text a shopping assistant read from a web address it opened, title first. What was it given?";
 
 fn instructions(role: Role) -> &'static str {
     match role {
@@ -241,6 +278,43 @@ mod tests {
         assert_eq!(sent["questions"]["tier"]["type"], "choice");
         assert_eq!(sent["questions"]["tier"]["criteria"]["cheap"], "A short or simple request.");
         assert_eq!(sent["questions"]["tier"]["criteria"]["standard"], "Several tool calls, a comparison or a plan.");
+    }
+
+    fn said(question: &str, choice: &str, confidence: f64) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "model": "jev-1.14.0",
+            "answers": { question: { "type": "choice", "choice": choice, "confidence": confidence, "probabilities": { choice: confidence } } },
+            "usage": { "input_tokens": 120, "output_tokens": 30 },
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_page_is_put_as_its_text_alone_and_answered_as_what_it_is() {
+        // hornbach.nl's answer to a product page on 2026-12-08, as
+        // fetch_page read it.
+        let text = "Client Challenge JavaScript is disabled in your browser. Please enable JavaScript to proceed.";
+        let server = jev(said("page", "bot_check", 0.93)).await;
+
+        let asked = Chooser::for_tests(&server.uri(), false).ask_page(text).await;
+
+        assert_eq!((asked.tier.as_deref(), asked.confidence, asked.reason), (Some("bot_check"), Some(0.93), None));
+        let sent: serde_json::Value = server.received_requests().await.unwrap()[0].body_json().unwrap();
+        // The text and nothing else: not where it was read, nor for whom.
+        assert_eq!(sent["state"], serde_json::json!({ "text": text }));
+        assert_eq!(sent["questions"]["page"]["type"], "choice");
+        let criteria = sent["questions"]["page"]["criteria"].as_object().unwrap();
+        assert_eq!(criteria.keys().map(String::as_str).collect::<Vec<_>>(), ["blocked", "bot_check", "gone", "page"]);
+        assert!(criteria.values().all(|what| what.as_str().is_some_and(|what| !what.is_empty())));
+        assert!(sent["questions"].get("tier").is_none(), "one question, and not the one about tiers");
+    }
+
+    #[tokio::test]
+    async fn a_long_page_is_put_cut_and_an_answer_that_is_no_kind_of_page_is_an_error() {
+        let server = jev(said("page", "cheap", 0.9)).await;
+        let asked = Chooser::for_tests(&server.uri(), false).ask_page(&"é".repeat(MESSAGE_CHARS + 50)).await;
+        assert_eq!((asked.tier, asked.reason), (None, Some("error")));
+        let sent: serde_json::Value = server.received_requests().await.unwrap()[0].body_json().unwrap();
+        assert_eq!(sent["state"]["text"].as_str().unwrap().chars().count(), MESSAGE_CHARS);
     }
 
     #[tokio::test]

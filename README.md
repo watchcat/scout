@@ -72,6 +72,8 @@ is pinned by a test.
 | Sticker price ranked a €15.17 listing above a €35.25 one; shipping was €16.98 vs €2.21. | Comparisons are on **landed cost**. Offers that don't state shipping still compete, but their prices are labelled item-only. |
 | Reddit's bot wall answers **HTTP 200** with a plausible shell, so it came back as a page that merely had nothing on it — and the model opened three more just like it, then stalled. | A bot check is an **error**, not content, and it tells the model to stop opening that host. Reddit threads are read through `old.reddit.com`, which serves the whole thread to a plain GET: 8 KB of interstitial becomes 69 KB with every comment. |
 | A shop's own "access blocked" notice, 9 KB laid out like any page of the shop, was handed to the model as a product page with nothing on it. | A short page that says it refuses the reader is a **refusal**, not a page. The phrases are in one file, each with where it was read. |
+| hornbach.nl answered a product page with **HTTP 200** and 3 KB titled "Client Challenge": too long for a shell, no phrase a refusal is known by, a title the list did not have. It was handed over as the page and no browser was sent after it. | The title is known now, and the rules are no longer the only reader: in shadow, **Jev is asked what every page in doubt is** and its answer is written down beside theirs, to show which wall the rules will miss next. |
+| Asked for a floor oil "in Dutch DIY stores", it named four chains in one query, sent `site:` queries to two, and said all four did not carry it. No address of the other two was ever in a result. | Each shop an answer speaks for gets a `site:` query of its own, and a shop that was not reached is said to be **unchecked**, not put with the ones that were. |
 
 The theme: **the model decides what to look for, Rust decides what's true.**
 
@@ -99,6 +101,9 @@ and goes to find the right one.
 - Favourite shops, scoped by category — "always check 123schoon.nl for
   cleaning products". Small shops never rank organically, even under their
   product's exact name; a `site:` query is the only way to reach them
+- Ask about named shops or a kind of shop — "in Dutch DIY stores" — and each
+  one gets a `site:` query of its own. A shop is said not to carry something
+  only after a search of its domain or a page of its own showed that
 - Second-hand search across eBay / Marktplaats / Vinted in parallel, with
   sold and deleted listings filtered out
 - Send a **photo**, get a drafted search description to edit and confirm
@@ -732,7 +737,7 @@ compiles from source.
 | `SIDE_LLM_MODEL` | — | a second model for the tool-less side calls only (titles, the continuation check, mail extraction, photo and page reading, a shop's delivery page); `/metrics` counts each call's tokens and time by model |
 | `SIDE_LLM_BASE_URL` + `SIDE_LLM_API_KEY` | the main provider's | where that model lives, if elsewhere |
 | `LLM_CONFIG` | — | a file of model targets, tiers and roles, for more than one provider with retry and failover between them; see `deploy/llm.example.toml`. When set, it decides every route |
-| `JEV_API_KEY` | — | the key of the chooser a `[chooser]` in the `LLM_CONFIG` file turns on: [Jev](https://docs.typesafe.ai), asked once per run which tier of models should answer. In `shadow` its answer is only recorded. The prompt of each run — the user's message with Scout's own notes around it, or the flight desk's brief — and a little of the thread are sent to TypeSafe for it |
+| `JEV_API_KEY` | — | the key of the chooser a `[chooser]` in the `LLM_CONFIG` file turns on: [Jev](https://docs.typesafe.ai), asked once per run which tier of models should answer. In `shadow` its answer is only recorded. The prompt of each run — the user's message with Scout's own notes around it, or the flight desk's brief — and a little of the thread are sent to TypeSafe for it. With `pages = "shadow"` it is also asked what the pages in doubt that `fetch_page` read are, and is sent their text |
 
 **Shopping**
 
@@ -951,7 +956,7 @@ findings and guidance, never its own prose as fact. A desk takes no longer
 than the run has left, and its report reaches the wrap-up if the run is cut
 short. The flight desk is `flights.rs`; the shop desk is `shops.rs`.
 
-The tests pin all of it: `cargo test --workspace` runs **1,983 tests** with
+The tests pin all of it: `cargo test --workspace` runs **1,995 tests** with
 HTTP mocked via wiremock and DuckDB on temp files. No network, no API keys,
 no flakiness. The schema migration that moved every table onto account ids
 was rehearsed against a copy of the live database before it ran on the real
@@ -1035,6 +1040,18 @@ the tier it picked when it was sure enough and in time, and to the role's own
 tier otherwise. Measured against the real API: 0.2 s an answer, about
 $0.000017 each.
 
+With `pages = "shadow"` the chooser is asked a second kind of question: what
+a page `fetch_page` read is. It is put every page the tool's own rules took
+for a wall, and every short page with no price that they handed over, as the
+page's text and nothing else, and answers `page`, `bot_check`, `blocked` or
+`gone`. The answer is a row of `model_choices` under the role `fetch_page`,
+with the rules' own word as `default_tier`, so the table reads as where the
+two agree. Nothing waits for it and `fetch_page` answers as its rules say;
+there is no `on` for pages yet. Asked by hand on 2026-12-09, it took
+hornbach.nl's wall for a bot check, bol.com's notice for blocked, a sold-out
+page for gone and a thin product page for a page, each in under 0.2 s — four
+pages, which is a smoke test and not a measurement.
+
 ### Five crates
 
 Scout is a cargo workspace, and the arrows between its front ends and its
@@ -1108,7 +1125,7 @@ keeps to and where each number came from.
 ## Development
 
 ```bash
-cargo test --workspace      # 1,983 tests across five crates, no network
+cargo test --workspace      # 1,995 tests across five crates, no network
 node --test 'crates/scout-web/src/*.test.mjs'  # the chat client's own tests
 cargo clippy --workspace --all-targets  # clean
 cargo sweep --maxsize 15000 # target/ back under 15 GB (it reached 50); the next build refills what it needs

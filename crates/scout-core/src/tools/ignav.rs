@@ -21,6 +21,28 @@ use crate::tools::duffel::{Flight, Leg, PriceStatus, Source};
 
 pub const IGNAV_API_BASE: &str = "https://ignav.com/api";
 
+/// The most dates one cheapest-dates request prices. Ignav's own limit.
+pub const CALENDAR_MAX_DAYS: i64 = 31;
+
+/// One date of a cheapest-dates answer: the lowest fare Ignav has seen
+/// for leaving that day, for the whole trip and the whole party.
+///
+/// It names no flight and has no `ignav_id`. There is nothing here to
+/// book or to look up later, so it can order days and can never be shown
+/// as an option.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CalendarDay {
+    pub date: String,
+    /// On a round trip, the day this departure comes back.
+    pub return_date: Option<String>,
+    /// `None` is a date that was checked and has no fare, not a gap.
+    pub cheapest: Option<f64>,
+    pub currency: Option<String>,
+    /// `Approximate` where Ignav says `verified`, else `Unconfirmed`: the
+    /// rule an exact search's fares are labelled by.
+    pub price_status: Option<PriceStatus>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum IgnavError {
     #[error("ignav request failed: {0}")]
@@ -118,6 +140,70 @@ impl IgnavClient {
             detail: format!("{e}; body: {}", text.chars().take(200).collect::<String>()),
         })?;
         Ok(parsed.itineraries.into_iter().filter_map(flight).collect())
+    }
+
+    /// The lowest fare for each departure date from `start` to `end`,
+    /// both included, in one request.
+    ///
+    /// `query` gives the route, the party and the filters; its own
+    /// departure date is not sent. Where it has a return date, every
+    /// date is priced with a return as many days later as the query's.
+    pub async fn cheapest_dates(
+        &self,
+        query: &crate::tools::duffel::FlightQuery,
+        start: chrono::NaiveDate,
+        end: chrono::NaiveDate,
+    ) -> Result<Vec<CalendarDay>, IgnavError> {
+        query.validate().map_err(|e| IgnavError::Decode { detail: e.to_string() })?;
+        let days = (end - start).num_days() + 1;
+        if !(1..=CALENDAR_MAX_DAYS).contains(&days) {
+            return Err(IgnavError::Decode {
+                detail: format!("a calendar prices 1 to {CALENDAR_MAX_DAYS} days, not {days}"),
+            });
+        }
+
+        let written = |d: chrono::NaiveDate| d.format("%Y-%m-%d").to_string();
+        let mut body = serde_json::json!({
+            "origin": query.origin.trim().to_ascii_uppercase(),
+            "destination": query.destination.trim().to_ascii_uppercase(),
+            "departure_date_range": {"start": written(start), "end": written(end)},
+            "market": self.market,
+        });
+        if let Some(back) = &query.return_date {
+            let read = |s: &str| chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d");
+            // `validate` has read both dates and seen the return is not
+            // before the departure.
+            if let (Ok(out), Ok(back)) = (read(&query.departure_date), read(back)) {
+                body["stay_days"] = serde_json::json!((back - out).num_days());
+            }
+        }
+        if let Some(cabin) = &query.cabin_class {
+            body["cabin_class"] = serde_json::json!(cabin.trim().to_ascii_lowercase());
+        }
+        if let Some(max) = query.max_connections {
+            body["max_stops"] = serde_json::json!(max);
+        }
+        if let Some(adults) = query.adults {
+            body["adults"] = serde_json::json!(adults);
+        }
+
+        let resp = self
+            .http
+            .post(format!("{}/fares/cheapest-dates", self.base_url))
+            .header("X-Api-Key", &self.api_key)
+            .header("Accept", "application/json")
+            .json(&body)
+            .send_with_retry("ignav")
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(IgnavError::Api { status: status.as_u16(), body: text.chars().take(300).collect() });
+        }
+        let parsed: CalendarResponse = serde_json::from_str(&text).map_err(|e| IgnavError::Decode {
+            detail: format!("{e}; body: {}", text.chars().take(200).collect::<String>()),
+        })?;
+        Ok(parsed.dates.into_iter().map(calendar_day).collect())
     }
 
     /// Where a flight found earlier can be bought.
@@ -273,6 +359,27 @@ pub struct BookingOption {
     pub url: String,
 }
 
+/// One date as Scout speaks of it. A price with no usable amount or no
+/// currency is no price: a zero would sort to the top as a free flight.
+fn calendar_day(raw: RawCalendarDay) -> CalendarDay {
+    let priced = raw.price.and_then(|p| {
+        let amount = p.amount.filter(|a| a.is_finite() && *a > 0.0)?;
+        let currency = p.currency.filter(|c| !c.trim().is_empty())?;
+        let status = match p.status.as_deref() {
+            Some("verified") => PriceStatus::Approximate,
+            _ => PriceStatus::Unconfirmed,
+        };
+        Some((amount, currency, status))
+    });
+    CalendarDay {
+        date: raw.departure_date,
+        return_date: raw.return_date,
+        cheapest: priced.as_ref().map(|p| p.0),
+        currency: priced.as_ref().map(|p| p.1.clone()),
+        price_status: priced.map(|p| p.2),
+    }
+}
+
 /// Turns one Ignav itinerary into the shape the ranking already speaks.
 ///
 /// `None` when it lacks a usable price — a fare with no number, or one at
@@ -410,6 +517,22 @@ fn strip(
 struct Response {
     #[serde(default)]
     itineraries: Vec<RawItinerary>,
+}
+
+/// `dates` has no default: a body without it is not a calendar, and
+/// reading it as an empty range would say that no day has a fare.
+#[derive(serde::Deserialize)]
+struct CalendarResponse {
+    dates: Vec<RawCalendarDay>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawCalendarDay {
+    departure_date: String,
+    #[serde(default)]
+    return_date: Option<String>,
+    #[serde(default)]
+    price: Option<RawPrice>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1094,5 +1217,132 @@ mod tests {
             .await;
         let err = client(&server).search(&query()).await.unwrap_err();
         assert!(matches!(err, IgnavError::Api { status: 401, .. }), "got: {err}");
+    }
+
+    fn date(text: &str) -> chrono::NaiveDate {
+        chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    }
+
+    /// Three dates as Ignav's documentation writes them: one priced and
+    /// unverified, one with no price, one verified.
+    fn three_dates() -> serde_json::Value {
+        json!({"observed_at": "2026-09-01T10:00:00Z", "dates": [
+            {"departure_date": "2026-09-04", "status": "priced",
+             "price": {"amount": 120.5, "currency": "EUR", "status": "unverified"}},
+            {"departure_date": "2026-09-05", "status": "no_price", "price": null},
+            {"departure_date": "2026-09-06", "status": "priced",
+             "price": {"amount": 99.0, "currency": "EUR", "status": "verified"}}
+        ]})
+    }
+
+    #[tokio::test]
+    async fn a_calendar_is_one_request_for_a_range_and_each_date_says_what_its_price_is() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/fares/cheapest-dates"))
+            .and(header("X-Api-Key", "key"))
+            .and(body_json(json!({
+                "origin": "SFO", "destination": "JFK", "market": "NL",
+                "departure_date_range": {"start": "2026-09-04", "end": "2026-09-06"}
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(three_dates()))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let days = client(&server).with_market("nl").cheapest_dates(&query(), date("2026-09-04"), date("2026-09-06")).await.unwrap();
+
+        assert_eq!(days.len(), 3);
+        assert_eq!(
+            days[0],
+            CalendarDay {
+                date: "2026-09-04".into(),
+                return_date: None,
+                cheapest: Some(120.5),
+                currency: Some("EUR".into()),
+                // The weakest claim either provider makes.
+                price_status: Some(PriceStatus::Unconfirmed),
+            }
+        );
+        // A date that was checked and has no fare: an answer, with no price.
+        assert_eq!((days[1].date.as_str(), days[1].cheapest, days[1].price_status), ("2026-09-05", None, None));
+        // Verified is still a price elsewhere, as it is on an exact search.
+        assert_eq!(days[2].price_status, Some(PriceStatus::Approximate));
+    }
+
+    #[tokio::test]
+    async fn a_round_trip_is_asked_as_a_stay_and_the_filters_go_as_the_exact_search_sends_them() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/fares/cheapest-dates"))
+            .and(body_json(json!({
+                "origin": "SFO", "destination": "JFK", "market": "US",
+                "departure_date_range": {"start": "2026-09-02", "end": "2026-09-08"},
+                "stay_days": 7, "cabin_class": "business", "max_stops": 0, "adults": 2
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"dates": [
+                {"departure_date": "2026-09-02", "return_date": "2026-09-09", "status": "priced",
+                 "price": {"amount": 800.0, "currency": "USD", "status": "unverified"}}
+            ]})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut there_and_back = query();
+        there_and_back.return_date = Some("2026-09-12".to_string());
+        there_and_back.cabin_class = Some(" Business ".to_string());
+        there_and_back.max_connections = Some(0);
+        there_and_back.adults = Some(2);
+        let days = client(&server).cheapest_dates(&there_and_back, date("2026-09-02"), date("2026-09-08")).await.unwrap();
+
+        assert_eq!(days[0].return_date.as_deref(), Some("2026-09-09"), "each date's own return");
+    }
+
+    #[tokio::test]
+    async fn a_price_that_is_no_amount_or_has_no_currency_is_no_price() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"dates": [
+                {"departure_date": "2026-09-04", "price": {"amount": 0.0, "currency": "EUR"}},
+                {"departure_date": "2026-09-05", "price": {"amount": 90.0, "currency": " "}},
+                {"departure_date": "2026-09-06"}
+            ]})))
+            .mount(&server)
+            .await;
+        let days = client(&server).cheapest_dates(&query(), date("2026-09-04"), date("2026-09-06")).await.unwrap();
+        assert!(days.iter().all(|d| d.cheapest.is_none() && d.currency.is_none() && d.price_status.is_none()), "{days:?}");
+    }
+
+    #[tokio::test]
+    async fn a_calendar_that_could_not_be_completed_or_read_is_an_error_and_never_an_empty_range() {
+        // 424 is Ignav's "unable_to_complete_request": the whole range, unbilled.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(424).set_body_string(r#"{"error":"unable_to_complete_request"}"#))
+            .mount(&server)
+            .await;
+        let err = client(&server).cheapest_dates(&query(), date("2026-09-04"), date("2026-09-06")).await.unwrap_err();
+        assert!(matches!(&err, IgnavError::Api { status: 424, body } if body.contains("unable_to_complete_request")), "got: {err}");
+
+        // A 200 that is not a calendar: no `dates` at all.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"itineraries": []})))
+            .mount(&server)
+            .await;
+        let err = client(&server).cheapest_dates(&query(), date("2026-09-04"), date("2026-09-06")).await.unwrap_err();
+        assert!(matches!(err, IgnavError::Decode { .. }), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn a_range_ignav_would_refuse_never_reaches_it() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).expect(0).mount(&server).await;
+        let ignav = client(&server);
+        // 32 days, and a range that ends before it starts.
+        for (start, end) in [("2026-09-01", "2026-10-02"), ("2026-09-06", "2026-09-04")] {
+            let err = ignav.cheapest_dates(&query(), date(start), date(end)).await.unwrap_err();
+            assert!(matches!(err, IgnavError::Decode { .. }), "{start}..{end}: {err}");
+        }
     }
 }

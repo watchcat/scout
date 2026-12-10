@@ -289,6 +289,14 @@ that day, its currency, its airline and how many offers came back. The picks
 are still chosen across the whole window. Measured on AMS–LIS: €101 to €143
 across one week (README).
 
+Since 2026-12 one more request follows a flexible search where Ignav is
+configured and every day of the window was searched: Ignav's
+cheapest-dates calendar for the same window, bought after the answer is
+built and waited for by nobody. It changes nothing a traveller sees. What
+it would have chosen is written to `flight_calendar_shadow`, to decide
+whether a calendar may choose the days to search
+(`docs/superpowers/specs/2026-12-10-cheapest-dates-design.md`).
+
 ### 2.5 Booking
 
 Booking happens in a later message than the search: "flights to Hong Kong",
@@ -906,6 +914,11 @@ allowance = 4                       a question and a couple of follow-ups
 - **One allowance per request**, shared by `search_flights` and
   `finalise_trip`, and by every `ask_flights` call in that request.
 
+A calendar read beside a window is counted apart
+(`claim_calendar_shadow`): one a request, neither spent from this
+allowance nor added to it, so a ±3 request's allowance is still 10. It
+is counted for `/stat` as a search, which it is on Ignav's invoice.
+
 | What was asked | Day-searches it needs | Allowance |
 |---|---|---|
 | One date, one way or return | 1 | 4 |
@@ -1156,6 +1169,7 @@ Under `crates/scout-core/src/` unless a crate is named.
 | Duffel's parser and client | `tools/duffel.rs` | `parse_offers`, `DuffelClient` |
 | Ignav's parser, client and booking links | `tools/ignav.rs` | `IgnavClient::search`, `flight`, `BookingLinksTool` |
 | The search allowance and the memo | `tools/budget.rs` | `FlightBudget` |
+| The calendar: its range, the days it would confirm, the shadow's comparison | `tools/calendar.rs`, `tools/ignav.rs` | `range`, `confirm_days`, `compare`, `IgnavClient::cheapest_dates` |
 | What each chat was shown | `tools/shown.rs` | `ShownFlights` |
 | Trips and finalising | `tools/trips.rs` | `FinaliseTripTool`, `separate_total`, `comparison_notes` |
 | Product price comparison | `tools/prices.rs` | `compare_with` |

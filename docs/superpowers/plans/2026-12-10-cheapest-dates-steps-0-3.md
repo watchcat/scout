@@ -25,6 +25,7 @@
 | The calendar is "bought beside" the per-day searches | It is asked for after they have come back, in a task nobody waits for | It needs their answer to compare itself with, and a slow calendar must not hold up a reply |
 | A shadow search always buys the calendar | Only when every day of the window was searched and answered | A window with a day missing cannot say whether the cheapest day was among the calendar's three |
 | The calendar memo keeps the answer | It keeps only which calendars were asked, so a repeat in one request buys none | Nothing reads the answer a second time until the calendar is live |
+| The calendar is claimed from an allowance one unit wider | As built, after review: `claim_calendar_shadow`, one calendar a request, counted apart from the allowance. Tasks 4 and 7 below still show `grant_calendar_shadow` and `first_calendar`, which were written and then replaced | A wider allowance changed the number a refused search quotes, and a second window's calendar would have taken one of the traveller's searches |
 | `cheapest_held` and `bookable_held`, yes or no | `cheapest_miss` and `bookable_miss`: how much dearer the best flight on the calendar's three days is than the best flight of the window, `0.0` when it held | Two days at one price are both the cheapest; a difference in money needs no tie rule, and says what a miss would have cost |
 
 ## What is there today

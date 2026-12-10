@@ -283,23 +283,32 @@ would get wrong cannot be seen once it is the one choosing.
 In shadow a flexible search is today's, to the letter: every day of
 the window is bought, `by_date` and the picks come from those
 searches, the cap stays ±3 and the traveller is told nothing new. One
-calendar request for the same window is bought beside it, claimed from
-an allowance one unit wider than `grant_window`'s, and its failure
-changes nothing but a log line. With every day known both ways, one
+calendar request for the same window is bought beside it, one a
+request and counted apart from the allowance (which a refusal quotes,
+so it must stay what it was), and its failure changes nothing but a
+log line. With every day known both ways, one
 line a search says, in the style of the memo line:
 
-- the three days the calendar would have confirmed, beside the three
-  cheapest days by exact search, and whether the cheapest day of all
-  was among the calendar's three;
-- the same for the cheapest **bookable** day, which is Duffel's: the
-  calendar is Ignav's alone and may never rank it;
+- the three days the calendar would have confirmed, and how much
+  dearer the cheapest flight on them is than the cheapest flight of
+  the window: nothing, when its days held it;
+- the same among **bookable** prices, which are Duffel's: the calendar
+  is Ignav's alone and may never rank the day that has the best one;
 - each day's estimate against Ignav's exact cheapest and against the
   cheapest of both providers, as a signed difference;
 - the days it priced, the days it said `no_price` where a flight was
   found, and how long it took.
 
-The numbers go to the `/debug` trace as well, so a search can be read
-whole. A shadow search costs $0.051 where today's costs $0.049.
+The numbers go to one row of `flight_calendar_shadow` as well: a tool
+has no way into the `/debug` trace but its output, which must not
+change, and a pod's log does not outlive a deploy. The row has the days
+the calendar would confirm, how much dearer the best flight on them is
+than the best of the window (`cheapest_miss`, and `bookable_miss` among
+prices that can be paid; zero when its days held it), and every day both
+ways as JSON. The calendar is asked for after the day-searches have
+answered, in a task nobody waits for, and only where every day of the
+window was searched. A shadow search costs $0.051 where today's costs
+$0.049.
 
 The calendar goes live when the reading says its three days hold the
 cheapest day, and the cheapest bookable day, often enough to answer
@@ -429,8 +438,10 @@ from — and the existing note says exactly that.
 | `agent.rs` | Nothing: the main prompt gives no cap for a window; the desk's does |
 | `docs/how-flight-search-works.md` | 7.4 (the allowance), 7.8 (the cost table), and section 8's window and `by_date` entries, brought to what the code does |
 | `docs/BOARD.md` | The cheapest-dates card moves to In progress pointing here; "Fastest is picked from the seven cheapest" leaves with step 1 |
+| `tools/calendar.rs` (new) | The range to ask about, the days a calendar would confirm, and the comparison with a searched window: pure, and shared by the shadow and the live path |
+| `store.rs`, `store/calendar_shadow.rs` | The `flight_calendar_shadow` table, its row and step 33 |
 
-No schema change, no new configuration, no new provider. Duffel-only
+One new table, `flight_calendar_shadow` (step 33), for the shadow's rows; no new configuration, no new provider. Duffel-only
 and Ignav-only deployments keep today's behaviour in full: no Ignav,
 no calendar, and the advertised window stays ±3.
 

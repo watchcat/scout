@@ -124,9 +124,11 @@ impl rig::tool::Tool for FlightSearchTool {
         // Each day with what its search found, for the calendar read
         // beside a window: see `shadow_calendar`.
         let mut per_day = Vec::new();
+        let mut half_searched = false;
         for (day, result) in searched {
             match result {
                 Ok(flights) => {
+                    half_searched |= self.budget.half_searched(&day.cache_key());
                     by_date.push(DayPrice::new(&day.departure_date, &flights));
                     per_day.push((day.departure_date.clone(), flights.clone()));
                     all.extend(flights);
@@ -156,9 +158,10 @@ impl rig::tool::Tool for FlightSearchTool {
             ));
         }
         if flexible {
-            // Only a window whose every day was searched and answered can
-            // say what a calendar would have missed.
-            if unaffordable.is_empty() && failures.is_empty() {
+            // Only a window whose every day was searched and answered,
+            // by every provider there is, can say what a calendar would
+            // have missed.
+            if unaffordable.is_empty() && failures.is_empty() && !half_searched {
                 self.shadow_calendar(&args, &out.route, per_day);
             }
             out.by_date = by_date;
@@ -250,12 +253,15 @@ impl FlightSearchTool {
             return (day, Ok(flights));
         }
 
-        let found = merged_search(self.duffel.as_ref(), self.ignav.as_ref(), &day).await;
+        let found = merged_search_noting(self.duffel.as_ref(), self.ignav.as_ref(), &day).await;
         self.note_search().await;
-        let flights = match found {
-            Ok(flights) => flights,
+        let (flights, one_failed) = match found {
+            Ok(found) => found,
             Err(e) => return (day, Err(e)),
         };
+        if one_failed {
+            self.budget.note_half_searched(&key);
+        }
 
         self.budget.remember(key, flights.clone());
         (day, Ok(flights))
@@ -303,7 +309,7 @@ impl FlightSearchTool {
             };
             match answer {
                 Ok(Ok(days)) => {
-                    let shadow = crate::tools::calendar::compare(&asked.departure_date, &days, &searched);
+                    let shadow = crate::tools::calendar::compare(asked.departure_date.trim(), &days, &searched);
                     tracing::info!(
                         route = %route,
                         priced = days.iter().filter(|d| d.cheapest.is_some()).count(),
@@ -365,6 +371,16 @@ pub async fn merged_search(
     ignav: Option<&crate::tools::ignav::IgnavClient>,
     day: &FlightQuery,
 ) -> Result<Vec<Flight>, DuffelError> {
+    merged_search_noting(duffel, ignav, day).await.map(|(flights, _)| flights)
+}
+
+/// [`merged_search`], and whether one provider failed where the other
+/// answered: the flights are then one provider's view of the day.
+async fn merged_search_noting(
+    duffel: Option<&DuffelClient>,
+    ignav: Option<&crate::tools::ignav::IgnavClient>,
+    day: &FlightQuery,
+) -> Result<(Vec<Flight>, bool), DuffelError> {
     let (from_duffel, from_ignav) = futures::future::join(
         async {
             match duffel {
@@ -398,7 +414,7 @@ pub async fn merged_search(
             return Err(e);
         }
     }
-    Ok(flights)
+    Ok((flights, failure.is_some()))
 }
 
 /// Duffel writes durations as ISO 8601 ("PT2H30M"), including a day part on
@@ -768,13 +784,14 @@ pub fn rank(flights: Vec<Flight>) -> Option<FlightResults> {
     // the ranking. Cut first, Fastest was the quickest of the seven
     // cheapest, and the quickest flight of all was named in `fastest`
     // and under no heading.
-    let picks = group(&rows, &mut notes);
+    // The notes keep the order they had: the count, then `group`'s.
     if rows.len() > ROW_CAP {
         notes.push(format!(
             "{found} comparable offers were found; the picks below are chosen from them"
         ));
-        rows.truncate(ROW_CAP);
     }
+    let picks = group(&rows, &mut notes);
+    rows.truncate(ROW_CAP);
     Some(FlightResults { currency, found, cheapest, fastest, rows, picks, notes })
 }
 
@@ -3425,6 +3442,8 @@ mod client_tests {
         let mut one_date = query();
         one_date.departure_date = in_days(30);
         rig::tool::Tool::call(&tool, one_date.clone()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(calendars_asked(&server).await, 0, "one date buys no calendar");
 
         let mut flexible = one_date;
         flexible.flex_days = Some(1);
@@ -3444,6 +3463,44 @@ mod client_tests {
 
         assert_eq!(calendars_asked(&server).await, 1);
         assert_eq!(tool.store.calendar_shadows().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_window_with_a_day_one_provider_failed_on_has_no_calendar_read_beside_it() {
+        // Ignav answers every day and Duffel fails on every one: each day
+        // has flights, and none has the prices that can be paid, which are
+        // what a calendar's days are measured against.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/air/offer_requests"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/fares/one-way"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"itineraries": [{
+                "price": {"amount": 118.0, "currency": "EUR", "status": "verified"},
+                "outbound": {"carrier": "Transavia", "duration_minutes": 185, "segments": [{
+                    "marketing_carrier_code": "HV", "flight_number": "5955",
+                    "departure_airport": "AMS", "departure_time_local": "2026-09-14T17:40:00",
+                    "arrival_airport": "LIS", "arrival_time_local": "2026-09-14T19:45:00",
+                    "duration_minutes": 185}]},
+                "ignav_id": "abc"
+            }]})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST")).and(path("/fares/cheapest-dates")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"dates": []}))).mount(&server).await;
+        let (tool, _dir) = tool_with_both(&server);
+
+        let mut flexible = query();
+        flexible.departure_date = in_days(30);
+        flexible.flex_days = Some(1);
+        let out = rig::tool::Tool::call(&tool, flexible).await.unwrap();
+        assert_eq!(out.by_date.len(), 3, "the days were answered, by one provider");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        assert_eq!(calendars_asked(&server).await, 0);
+        assert!(tool.store.calendar_shadows().unwrap().is_empty());
     }
 
     #[tokio::test]

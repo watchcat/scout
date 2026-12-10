@@ -24,7 +24,9 @@ pub struct CalendarShadowRow {
     pub would_confirm: Option<String>,
     /// How much dearer the cheapest flight on those dates is than the
     /// cheapest flight of the whole window. Zero when the calendar's
-    /// dates held it; nothing when no day had a flight to compare.
+    /// dates held it. Nothing when no day had a flight, and also when
+    /// none of the calendar's dates had one though another day did: a
+    /// miss with no price to put on it, to be counted from `days`.
     pub cheapest_miss: Option<f64>,
     /// The same, among prices that can be paid.
     pub bookable_miss: Option<f64>,

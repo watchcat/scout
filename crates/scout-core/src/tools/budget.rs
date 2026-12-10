@@ -82,6 +82,8 @@ pub struct FlightBudget {
     /// Whether the one calendar read beside a flexible window, in
     /// shadow, has been bought: see `claim_calendar_shadow`.
     calendar: AtomicUsize,
+    /// Days one provider failed on where the other answered.
+    half_searched: std::sync::Mutex<std::collections::HashSet<String>>,
     seen: std::sync::Mutex<std::collections::HashMap<String, Vec<crate::tools::duffel::Flight>>>,
 }
 
@@ -114,6 +116,16 @@ impl FlightBudget {
     /// search, so it neither spends their allowance nor widens it.
     pub fn claim_calendar_shadow(&self) -> bool {
         self.calendar.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+    }
+
+    /// Notes that a day's flights are one provider's only, the other
+    /// having failed: such a day cannot be measured against.
+    pub fn note_half_searched(&self, key: &str) {
+        self.half_searched.lock().unwrap().insert(key.to_string());
+    }
+
+    pub fn half_searched(&self, key: &str) -> bool {
+        self.half_searched.lock().unwrap().contains(key)
     }
 
     /// Day-searches this request may buy, given what has been asked for.

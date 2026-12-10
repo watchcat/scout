@@ -290,7 +290,8 @@ are still chosen across the whole window. Measured on AMS–LIS: €101 to €14
 across one week (README).
 
 Since 2026-12 one more request follows a flexible search where Ignav is
-configured and every day of the window was searched: Ignav's
+configured and every day of the window was searched, with no provider
+failing on any of them: Ignav's
 cheapest-dates calendar for the same window, bought after the answer is
 built and waited for by nobody. It changes nothing a traveller sees. What
 it would have chosen is written to `flight_calendar_shadow`, to decide

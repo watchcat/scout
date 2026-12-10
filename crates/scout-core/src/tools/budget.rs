@@ -79,6 +79,11 @@ pub struct FlightBudget {
     /// Extra searches granted for finalising a trip: one per segment, plus
     /// the multi-city request that prices the whole thing as one ticket.
     trip: AtomicUsize,
+    /// One more search where a calendar is read beside a flexible window,
+    /// in shadow: see `grant_calendar_shadow`.
+    calendar: AtomicUsize,
+    /// The calendars this request has asked for, by route and range.
+    calendars: std::sync::Mutex<std::collections::HashSet<String>>,
     seen: std::sync::Mutex<std::collections::HashMap<String, Vec<crate::tools::duffel::Flight>>>,
 }
 
@@ -105,11 +110,26 @@ impl FlightBudget {
         self.trip.fetch_max(segments + 1, Ordering::Relaxed);
     }
 
+    /// Room for the one calendar request bought beside a flexible window
+    /// while the calendar is only being measured. One, however many
+    /// windows a request asks for: it is not the traveller's search.
+    pub fn grant_calendar_shadow(&self) {
+        self.calendar.fetch_max(1, Ordering::Relaxed);
+    }
+
+    /// True the first time a request asks for this calendar, and false
+    /// after: a model repeating a flexible search buys its days from the
+    /// memo and must not buy the calendar again.
+    pub fn first_calendar(&self, key: &str) -> bool {
+        self.calendars.lock().unwrap().insert(key.to_string())
+    }
+
     /// Day-searches this request may buy, given what has been asked for.
     pub fn allowance(&self) -> usize {
         BASE_FLIGHT_SEARCHES
             + self.window.load(Ordering::Relaxed)
             + self.trip.load(Ordering::Relaxed)
+            + self.calendar.load(Ordering::Relaxed)
     }
 
     /// Reserves one search. False when the request has spent its allowance,
@@ -239,6 +259,28 @@ mod flight_budget_tests {
         budget.grant_window(1);
         budget.grant_trip(2);
         assert_eq!(budget.allowance(), BASE_FLIGHT_SEARCHES + 2 + 3);
+    }
+
+    #[test]
+    fn a_calendar_bought_beside_a_window_has_one_search_of_room_of_its_own() {
+        // The window's days are the traveller's; the calendar read beside
+        // them must not be paid for with one of theirs.
+        let budget = FlightBudget::default();
+        budget.grant_window(3);
+        budget.grant_calendar_shadow();
+        assert_eq!(budget.allowance(), BASE_FLIGHT_SEARCHES + 6 + 1);
+        // Granted twice, it is still one.
+        budget.grant_calendar_shadow();
+        assert_eq!(budget.allowance(), BASE_FLIGHT_SEARCHES + 6 + 1);
+    }
+
+    #[test]
+    fn a_calendar_is_asked_once_in_a_request() {
+        let budget = FlightBudget::default();
+        assert!(budget.first_calendar("AMS-LIS|2026-09-11|2026-09-17"));
+        assert!(!budget.first_calendar("AMS-LIS|2026-09-11|2026-09-17"), "the same range again is not bought again");
+        assert!(budget.first_calendar("AMS-OPO|2026-09-11|2026-09-17"), "another route is another calendar");
+        assert_eq!(budget.spent(), 0, "asking whether it is the first spends nothing");
     }
 }
 

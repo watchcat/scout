@@ -918,6 +918,17 @@ command inside the running bot. Take one before anything that changes data.
 The copies land on the data volume, and the `scout-offsite-backup` CronJob
 ships them to Cloudflare R2 with restic each night when its keys are set.
 
+**Disk.** Each deploy builds `scout:<commit>` in docker on the node and
+imports it into k3s, and neither store forgets an image. The deploy's last
+step removes Scout's own images from both, keeping this commit and what
+the three deploys before it ran, so `kubectl rollout undo` still finds its
+image (`scripts/old-images.sh`). It touches nothing else on the node,
+which has other tenants, and leaves docker's build cache alone: when the
+disk fills, `docker builder prune --filter until=72h` on the node is the
+next thing to run. The journal is capped at 500 MB on the node itself
+(`/etc/systemd/journald.conf.d/size.conf`), not by anything in this
+repository.
+
 ---
 
 ## How it is built

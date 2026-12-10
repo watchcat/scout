@@ -363,4 +363,43 @@ if step "scripts/check-browser-fence.sh $SHA scout"; then
     fi
 fi
 
+say "Letting go of Scout's old images on the node"
+# Last, and never the reason a deploy fails: what was deployed is running.
+# Kept in both stores: this commit, and what the three deploys before it
+# ran, so `kubectl rollout undo` still finds its image (nothing pulls one:
+# there is no registry). Only images named `scout` go; the node has other
+# tenants. Docker's build cache is left alone: it is what makes the next
+# build quick, and it is not Scout's alone either.
+. scripts/old-images.sh
+if step "remove scout:<commit> images older than the last four, from k3s and from docker"; then
+    # The newest ReplicaSets of the namespace, Scout's and the browser pod's.
+    keep=$("${SSH[@]}" "kubectl -n scout get rs --sort-by=.metadata.creationTimestamp -o jsonpath='{range .items[*]}{.spec.template.spec.containers[0].image}{\"\\n\"}{end}' | tail -8" || true)
+    keep="scout:$SHA
+$keep"
+    for store in k3s docker; do
+        case "$store" in
+            k3s) list='k3s crictl images -o json | grep -o "\"docker.io/library/scout:[^\"]*\"" | tr -d "\"" | sort -u'; remove='k3s crictl --timeout 120s rmi' ;;
+            docker) list='docker images --format "{{.Repository}}:{{.Tag}}"'; remove='docker rmi' ;;
+        esac
+        if ! have=$("${SSH[@]}" "$list"); then
+            echo "  could not list $store's images; nothing removed from it" >&2
+            continue
+        fi
+        if ! old=$(old_images "$have" "$keep"); then
+            echo "  nothing removed from $store: $old" >&2
+            continue
+        fi
+        if [ -z "$old" ]; then
+            echo "  $store: nothing to remove"
+            continue
+        fi
+        # The names are scout:<tag> by old_images' own pattern: no spaces.
+        if "${SSH[@]}" "$remove $(tr '\n' ' ' <<<"$old")" >/dev/null 2>&1; then
+            echo "  $store: removed $(wc -l <<<"$old" | tr -d ' ')"
+        else
+            echo "  $store: some of $(wc -l <<<"$old" | tr -d ' ') were not removed; the next deploy tries again" >&2
+        fi
+    done
+fi
+
 say "Deployed: $SHA $(git log --oneline -1 --format=%s)"

@@ -121,10 +121,14 @@ impl rig::tool::Tool for FlightSearchTool {
         let mut all = Vec::new();
         let mut by_date = Vec::new();
         let mut failures = Vec::new();
+        // Each day with what its search found, for the calendar read
+        // beside a window: see `shadow_calendar`.
+        let mut per_day = Vec::new();
         for (day, result) in searched {
             match result {
                 Ok(flights) => {
                     by_date.push(DayPrice::new(&day.departure_date, &flights));
+                    per_day.push((day.departure_date.clone(), flights.clone()));
                     all.extend(flights);
                 }
                 // One bad day must not sink a whole window; a single-date
@@ -152,6 +156,11 @@ impl rig::tool::Tool for FlightSearchTool {
             ));
         }
         if flexible {
+            // Only a window whose every day was searched and answered can
+            // say what a calendar would have missed.
+            if unaffordable.is_empty() && failures.is_empty() {
+                self.shadow_calendar(&args, &out.route, per_day);
+            }
             out.by_date = by_date;
             if !unaffordable.is_empty() {
                 unaffordable.sort();
@@ -252,18 +261,97 @@ impl FlightSearchTool {
         (day, Ok(flights))
     }
 
-    /// Records one billable search. A failure here is logged and swallowed:
-    /// the search has already been paid for, and losing the answer as well
-    /// would make a bookkeeping problem into a user-facing one.
-    async fn note_search(&self) {
-        let (store, account_id) = (self.store.clone(), self.account_id);
-        let logged = tokio::task::spawn_blocking(move || {
-            store.log_request(account_id, crate::store::Store::FLIGHT_SEARCH)
-        })
-        .await;
-        if let Err(e) = logged.map_err(anyhow::Error::from).and_then(|r| r) {
-            tracing::warn!(error = %e, "could not record a flight search for /stat");
+    /// Buys Ignav's calendar for a window every day of which has just
+    /// been searched, and writes down how its choice of days would have
+    /// done. In shadow: the answer was built before this is called and
+    /// nothing here can change it, and nobody waits for the task.
+    ///
+    /// One calendar a request, counted apart from the day-searches, so
+    /// it is never paid for with a day the traveller asked for and the
+    /// allowance a refusal quotes stays what it was.
+    fn shadow_calendar(&self, asked: &FlightQuery, route: &str, searched: Vec<(String, Vec<Flight>)>) {
+        let Some(ignav) = self.ignav.clone() else { return };
+        let today = chrono::Utc::now().date_naive();
+        let Some((start, end)) =
+            crate::tools::calendar::range(&asked.departure_date, asked.flex_days.unwrap_or(0), today)
+        else {
+            return;
+        };
+        if !self.budget.claim_calendar_shadow() {
+            return;
         }
+
+        let (store, account_id, asked, route) = (self.store.clone(), self.account_id, asked.clone(), route.to_string());
+        tokio::spawn(async move {
+            let began = std::time::Instant::now();
+            let answer = tokio::time::timeout(CALENDAR_SHADOW_WAIT, ignav.cheapest_dates(&asked, start, end)).await;
+            let took_ms = began.elapsed().as_millis().min(i64::MAX as u128) as i64;
+            // Counted whatever came of it, as a day-search is.
+            note_search(store.clone(), account_id).await;
+
+            let mut row = crate::store::CalendarShadowRow {
+                account_id,
+                asked_at: chrono::Utc::now().naive_utc().format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+                route: route.clone(),
+                outcome: "ok".to_string(),
+                detail: None,
+                took_ms,
+                would_confirm: None,
+                cheapest_miss: None,
+                bookable_miss: None,
+                days: None,
+            };
+            match answer {
+                Ok(Ok(days)) => {
+                    let shadow = crate::tools::calendar::compare(&asked.departure_date, &days, &searched);
+                    tracing::info!(
+                        route = %route,
+                        priced = days.iter().filter(|d| d.cheapest.is_some()).count(),
+                        days = days.len(),
+                        would_confirm = %shadow.would_confirm.join(","),
+                        cheapest_miss = ?shadow.cheapest_miss,
+                        bookable_miss = ?shadow.bookable_miss,
+                        took_ms,
+                        "a flight calendar was read beside a searched window"
+                    );
+                    row.would_confirm = Some(shadow.would_confirm.join(","));
+                    row.cheapest_miss = shadow.cheapest_miss;
+                    row.bookable_miss = shadow.bookable_miss;
+                    row.days = serde_json::to_string(&shadow.days).ok();
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(route = %route, error = %e, took_ms, "a flight calendar read beside a window failed");
+                    row.outcome = "failed".to_string();
+                    row.detail = Some(e.to_string().chars().take(300).collect());
+                }
+                Err(_) => {
+                    tracing::warn!(route = %route, took_ms, "a flight calendar read beside a window did not answer in time");
+                    row.outcome = "timeout".to_string();
+                }
+            }
+            let written = tokio::task::spawn_blocking(move || store.record_calendar_shadow(&row)).await;
+            if let Err(e) = written.map_err(anyhow::Error::from).and_then(|r| r) {
+                tracing::warn!(error = %e, "could not write down what a flight calendar said");
+            }
+        });
+    }
+
+    /// Records one billable search: see `note_search`.
+    async fn note_search(&self) {
+        note_search(self.store.clone(), self.account_id).await;
+    }
+}
+
+/// Records one billable search. A failure here is logged and swallowed:
+/// the search has already been paid for, and losing the answer as well
+/// would make a bookkeeping problem into a user-facing one.
+async fn note_search(store: crate::store::Store, account_id: i64) {
+    let logged = tokio::task::spawn_blocking(move || {
+        store.log_request(account_id, crate::store::Store::FLIGHT_SEARCH)
+    })
+    .await;
+    if let Err(e) = logged.map_err(anyhow::Error::from).and_then(|r| r) {
+        tracing::warn!(error = %e, "could not record a flight search for /stat");
     }
 }
 
@@ -395,6 +483,9 @@ const ROW_CAP: usize = 7;
 /// A cheaper flight that costs this much extra time is worth pointing out
 /// rather than presenting as simply "the cheapest".
 const MUCH_SLOWER_MINUTES: u32 = 180;
+/// How long a calendar read beside a window may take. Nobody waits for
+/// it; this only bounds a task that would otherwise outlive its request.
+const CALENDAR_SHADOW_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// One direction of a trip: outbound is a leg, the return is another.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -3165,6 +3256,219 @@ mod client_tests {
         wide.flex_days = Some(15);
         let err = rig::tool::Tool::call(&tool, wide).await.unwrap_err().to_string();
         assert!(err.contains('3'), "the limit should be stated, got: {err}");
+    }
+
+    /// A date `n` days from now, UTC: the calendar is never asked about
+    /// a day that is over, so these tests cannot use a fixed date.
+    fn in_days(n: i64) -> String {
+        (chrono::Utc::now().date_naive() + chrono::Duration::days(n)).format("%Y-%m-%d").to_string()
+    }
+
+    /// A tool with both providers at one mock server: Duffel's requests
+    /// go to `/air/offer_requests`, Ignav's under `/fares/`.
+    fn tool_with_both(server: &MockServer) -> (FlightSearchTool, tempfile::TempDir) {
+        let (mut tool, dir) = tool(server);
+        tool.ignav = Some(crate::tools::ignav::IgnavClient::new(reqwest::Client::new(), "k".to_string(), server.uri()));
+        (tool, dir)
+    }
+
+    /// Duffel answers a search for `date` with one offer at `amount`.
+    async fn duffel_sells(server: &MockServer, date: String, id: &str, amount: &str) {
+        Mock::given(method("POST"))
+            .and(path("/air/offer_requests"))
+            .and(move |req: &wiremock::Request| {
+                serde_json::from_slice::<serde_json::Value>(&req.body)
+                    .ok()
+                    .is_some_and(|b| b["data"]["slices"][0]["departure_date"] == date.as_str())
+            })
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"data": {"offers": [{
+                "id": id, "total_amount": amount, "total_currency": "EUR",
+                "owner": {"name": "KLM"}, "slices": []
+            }]}})))
+            .mount(server)
+            .await;
+    }
+
+    /// Everything else either provider is asked comes back empty.
+    async fn nothing_else_flies(server: &MockServer) {
+        Mock::given(method("POST"))
+            .and(path("/air/offer_requests"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"data": {"offers": []}})))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/fares/one-way"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"itineraries": []})))
+            .mount(server)
+            .await;
+    }
+
+    async fn calendars_asked(server: &MockServer) -> usize {
+        server.received_requests().await.unwrap().iter().filter(|r| r.url.path() == "/fares/cheapest-dates").count()
+    }
+
+    /// The shadow rows, once the task nobody waits for has written `n`.
+    async fn shadows_once_written(tool: &FlightSearchTool, n: usize) -> Vec<crate::store::CalendarShadowRow> {
+        for _ in 0..200 {
+            let rows = tool.store.calendar_shadows().unwrap();
+            if rows.len() >= n {
+                return rows;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("no shadow row was written");
+    }
+
+    #[tokio::test]
+    async fn a_calendar_is_read_beside_a_searched_window_and_the_answer_is_as_it_was() {
+        let server = MockServer::start().await;
+        // Searched, the day two before is the cheapest. The calendar calls
+        // it dear, so its three days are the named one and the days either
+        // side of it.
+        duffel_sells(&server, in_days(28), "cheapest", "150.00").await;
+        duffel_sells(&server, in_days(29), "near", "180.00").await;
+        duffel_sells(&server, in_days(30), "named", "300.00").await;
+        nothing_else_flies(&server).await;
+        let estimate = |n: i64, amount: f64| json!({"departure_date": in_days(n), "status": "priced",
+            "price": {"amount": amount, "currency": "EUR", "status": "unverified"}});
+        Mock::given(method("POST"))
+            .and(path("/fares/cheapest-dates"))
+            .and(body_json(json!({
+                "origin": "AMS", "destination": "LIS", "market": "US",
+                "departure_date_range": {"start": in_days(28), "end": in_days(32)}
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"dates": [
+                estimate(28, 400.0), estimate(29, 175.0), estimate(30, 310.0), estimate(31, 200.0),
+                {"departure_date": in_days(32), "status": "no_price", "price": null}
+            ]})))
+            .mount(&server)
+            .await;
+
+        let mut flexible = query();
+        flexible.departure_date = in_days(30);
+        flexible.flex_days = Some(2);
+
+        // What a tool with no Ignav, and so no calendar, answers. Ignav's
+        // exact search finds nothing here, so the flights are the same.
+        let (no_calendar, _plain_dir) = tool(&server);
+        let before = rig::tool::Tool::call(&no_calendar, flexible.clone()).await.unwrap();
+
+        let (tool, _dir) = tool_with_both(&server);
+        let out = rig::tool::Tool::call(&tool, flexible).await.unwrap();
+        assert_eq!(serde_json::to_string(&out).unwrap(), serde_json::to_string(&before).unwrap(), "to the letter");
+
+        let rows = shadows_once_written(&tool, 1).await;
+        let row = &rows[0];
+        assert_eq!((row.outcome.as_str(), row.account_id, row.route.as_str()), ("ok", 7, out.route.as_str()));
+        assert_eq!(row.would_confirm.as_deref(), Some(format!("{},{},{}", in_days(29), in_days(30), in_days(31)).as_str()));
+        // 180 on the calendar's days against 150 on the day it ranked out.
+        assert_eq!((row.cheapest_miss, row.bookable_miss), (Some(30.0), Some(30.0)));
+        let days: serde_json::Value = serde_json::from_str(row.days.as_deref().unwrap()).unwrap();
+        assert_eq!(days.as_array().unwrap().len(), 5);
+        let first = days.as_array().unwrap().iter().find(|d| d["date"] == in_days(28).as_str()).unwrap();
+        assert_eq!((first["estimate"].as_f64(), first["exact"].as_f64()), (Some(400.0), Some(150.0)));
+
+        // Five days and one calendar: six on Ignav's and Duffel's invoices
+        // and for /stat, and five of the traveller's allowance, which the
+        // calendar neither spends nor widens.
+        assert_eq!(calendars_asked(&server).await, 1);
+        assert_eq!(tool.budget.spent(), 5);
+        assert_eq!(tool.budget.allowance(), crate::tools::budget::BASE_FLIGHT_SEARCHES + 4);
+        assert_eq!(searches_logged(&tool), 6);
+    }
+
+    #[tokio::test]
+    async fn a_calendar_that_fails_slowly_changes_nothing_and_holds_nobody_up() {
+        let server = MockServer::start().await;
+        duffel_sells(&server, in_days(30), "named", "300.00").await;
+        nothing_else_flies(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/fares/cheapest-dates"))
+            .respond_with(
+                ResponseTemplate::new(424)
+                    .set_body_string(r#"{"error":"unable_to_complete_request"}"#)
+                    .set_delay(std::time::Duration::from_millis(1500)),
+            )
+            .mount(&server)
+            .await;
+
+        let mut flexible = query();
+        flexible.departure_date = in_days(30);
+        flexible.flex_days = Some(1);
+        let (tool, _dir) = tool_with_both(&server);
+
+        let started = std::time::Instant::now();
+        let out = rig::tool::Tool::call(&tool, flexible).await.unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_millis(1200), "the answer does not wait for the calendar");
+        assert_eq!(out.cheapest.as_ref().unwrap().offer_id, "named");
+        assert_eq!(out.by_date.len(), 3);
+        assert!(out.notes.iter().all(|n| !n.to_lowercase().contains("calendar")), "{:?}", out.notes);
+
+        let rows = shadows_once_written(&tool, 1).await;
+        assert_eq!(rows[0].outcome, "failed");
+        assert!(rows[0].detail.as_deref().unwrap().contains("424"), "{:?}", rows[0].detail);
+        assert_eq!((rows[0].would_confirm.as_deref(), rows[0].cheapest_miss, rows[0].days.as_deref()), (None, None, None));
+    }
+
+    #[tokio::test]
+    async fn a_calendar_is_bought_once_in_a_request_and_never_for_one_date() {
+        let server = MockServer::start().await;
+        nothing_else_flies(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/fares/cheapest-dates"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"dates": []})))
+            .mount(&server)
+            .await;
+        let (tool, _dir) = tool_with_both(&server);
+
+        // One date: there is no window to read a calendar beside.
+        let mut one_date = query();
+        one_date.departure_date = in_days(30);
+        rig::tool::Tool::call(&tool, one_date.clone()).await.unwrap();
+
+        let mut flexible = one_date;
+        flexible.flex_days = Some(1);
+        rig::tool::Tool::call(&tool, flexible.clone()).await.unwrap();
+        shadows_once_written(&tool, 1).await;
+        // The model asks the same window again: its days come from the
+        // memo, and the calendar is not bought a second time.
+        rig::tool::Tool::call(&tool, flexible).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        // Nor for another window: one calendar a request.
+        let mut elsewhere = query();
+        elsewhere.departure_date = in_days(45);
+        elsewhere.flex_days = Some(1);
+        rig::tool::Tool::call(&tool, elsewhere).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        assert_eq!(calendars_asked(&server).await, 1);
+        assert_eq!(tool.store.calendar_shadows().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_window_with_a_day_it_could_not_afford_has_no_calendar_read_beside_it() {
+        let server = MockServer::start().await;
+        nothing_else_flies(&server).await;
+        Mock::given(method("POST")).and(path("/fares/cheapest-dates")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"dates": []}))).mount(&server).await;
+        let (tool, _dir) = tool_with_both(&server);
+
+        // Four single dates spend the base allowance; a ±1 window then has
+        // room for two of its three days.
+        for n in [60, 61, 62, 63] {
+            let mut single = query();
+            single.departure_date = in_days(n);
+            rig::tool::Tool::call(&tool, single).await.unwrap();
+        }
+        let mut flexible = query();
+        flexible.departure_date = in_days(30);
+        flexible.flex_days = Some(1);
+        let out = rig::tool::Tool::call(&tool, flexible).await.unwrap();
+        assert_eq!(out.by_date.len(), 2, "one day could not be afforded");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        assert_eq!(calendars_asked(&server).await, 0, "a window with a day missing cannot say what the calendar missed");
+        assert!(tool.store.calendar_shadows().unwrap().is_empty());
     }
 
     #[tokio::test]

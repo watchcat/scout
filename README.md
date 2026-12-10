@@ -956,7 +956,7 @@ findings and guidance, never its own prose as fact. A desk takes no longer
 than the run has left, and its report reaches the wrap-up if the run is cut
 short. The flight desk is `flights.rs`; the shop desk is `shops.rs`.
 
-The tests pin all of it: `cargo test --workspace` runs **1,995 tests** with
+The tests pin all of it: `cargo test --workspace` runs **1,997 tests** with
 HTTP mocked via wiremock and DuckDB on temp files. No network, no API keys,
 no flakiness. The schema migration that moved every table onto account ids
 was rehearsed against a copy of the live database before it ran on the real
@@ -1045,8 +1045,9 @@ a page `fetch_page` read is. It is put every page the tool's own rules took
 for a wall, and every short page with no price that they handed over, as the
 page's text and nothing else, and answers `page`, `bot_check`, `blocked` or
 `gone`. The answer is a row of `model_choices` under the role `fetch_page`,
-with the rules' own word as `default_tier`, so the table reads as where the
-two agree. Nothing waits for it and `fetch_page` answers as its rules say;
+with the rules' own word as `default_tier` and the page's address as `url`
+(kept in Scout's own database; Jev is not sent it), so the table reads as
+where the two agree and which page to open where they do not. Nothing waits for it and `fetch_page` answers as its rules say;
 there is no `on` for pages yet. Asked by hand on 2026-12-09, it took
 hornbach.nl's wall for a bot check, bol.com's notice for blocked, a sold-out
 page for gone and a thin product page for a page, each in under 0.2 s — four
@@ -1125,7 +1126,7 @@ keeps to and where each number came from.
 ## Development
 
 ```bash
-cargo test --workspace      # 1,995 tests across five crates, no network
+cargo test --workspace      # 1,997 tests across five crates, no network
 node --test 'crates/scout-web/src/*.test.mjs'  # the chat client's own tests
 cargo clippy --workspace --all-targets  # clean
 cargo sweep --maxsize 15000 # target/ back under 15 GB (it reached 50); the next build refills what it needs

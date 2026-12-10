@@ -885,7 +885,7 @@ pub struct FetchPageTool {
 
 /// Told of a page `fetch_page` read: what its rules took the page for (one
 /// of `llm::PAGE_KINDS`), the host it was read at, and its text.
-pub(crate) type Judged = std::sync::Arc<dyn Fn(&'static str, &str, &str) + Send + Sync>;
+pub(crate) type Judged = std::sync::Arc<dyn Fn(&'static str, &Url, &str) + Send + Sync>;
 
 /// What this request has learnt of the hosts it asked, each keyed as
 /// `host_key` writes it.
@@ -946,8 +946,8 @@ impl FetchPageTool {
     /// Tells the judge of a page read at `at`, where there is a judge and
     /// a text to speak of.
     fn put(&self, rules: &'static str, at: &Url, text: &str) {
-        if let (Some(judge), Some(host), false) = (&self.judge, host_key(at), text.trim().is_empty()) {
-            judge(rules, &host, text);
+        if let (Some(judge), Some(_), false) = (&self.judge, host_key(at), text.trim().is_empty()) {
+            judge(rules, at, text);
         }
     }
 
@@ -2256,14 +2256,14 @@ mod tests {
         }
     }
 
-    /// What a judge was told: the rules' word, the host, the text.
+    /// What a judge was told: the rules' word, the address, the text.
     type Told = std::sync::Arc<std::sync::Mutex<Vec<(&'static str, String, String)>>>;
 
     /// A judge that keeps what it is told.
     fn keeping() -> (Judged, Told) {
         let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = told.clone();
-        let judge: Judged = std::sync::Arc::new(move |rules, host: &str, text: &str| kept.lock().unwrap().push((rules, host.to_string(), text.to_string())));
+        let judge: Judged = std::sync::Arc::new(move |rules, at: &Url, text: &str| kept.lock().unwrap().push((rules, at.to_string(), text.to_string())));
         (judge, told)
     }
 
@@ -2291,11 +2291,11 @@ mod tests {
 
         // Asked for again in the request, it comes from the request's
         // memory and is no second question.
-        tool.call(FetchArgs { url }).await.unwrap();
+        tool.call(FetchArgs { url: url.clone() }).await.unwrap();
         let told = told.lock().unwrap();
         assert_eq!(told.len(), 1, "{told:?}");
-        let (rules, host, text) = &told[0];
-        assert_eq!((*rules, host.as_str()), ("page", "127.0.0.1"));
+        let (rules, at, text) = &told[0];
+        assert_eq!((*rules, at.as_str()), ("page", url.as_str()), "the address the page was read at");
         assert_eq!(text, &page.text);
         assert!(text.contains("niet meer beschikbaar"), "{text}");
     }

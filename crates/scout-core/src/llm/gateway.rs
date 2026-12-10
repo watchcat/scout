@@ -13,6 +13,7 @@ use rig::completion::{CompletionError, CompletionModel, CompletionRequest, Compl
 use rig::streaming::{RawStreamingChoice, StreamingCompletionResponse};
 use rig::OneOrMany;
 use std::sync::Arc;
+use url::Url;
 
 /// The process's routes to its models, which of them are failing, and
 /// where their calls are written.
@@ -115,14 +116,14 @@ impl PageJudge {
     /// `rules` is what the rules took the page for — one of
     /// `chooser::PAGE_KINDS` — and `host` is where it was read, which is
     /// logged here and sent nowhere.
-    pub(crate) fn note(&self, rules: &'static str, host: &str, text: &str) {
-        let (this, host, text) = (self.clone(), host.to_string(), text.to_string());
+    pub(crate) fn note(&self, rules: &'static str, at: &Url, text: &str) {
+        let (this, at, text) = (self.clone(), at.clone(), text.to_string());
         tokio::spawn(async move {
             let asked = this.chooser.ask_page(&text).await;
             let said = asked.tier.as_deref().unwrap_or("none");
             let reason = asked.reason.unwrap_or("shadow");
             this.ctx.metrics.model_choice(PAGE_ROLE, said, reason);
-            tracing::info!(host = %host, rules, said, confidence = asked.confidence, outcome = reason, chars = text.chars().count(), "a page was put to the chooser");
+            tracing::info!(host = at.host_str().unwrap_or(""), url = %at, rules, said, confidence = asked.confidence, outcome = reason, chars = text.chars().count(), "a page was put to the chooser");
             let Some(store) = this.store.clone() else { return };
             let row = ModelChoiceRow {
                 run_id: this.ctx.run_id,
@@ -139,6 +140,7 @@ impl PageJudge {
                 took_ms: asked.took.as_millis().min(i64::MAX as u128) as i64,
                 input_tokens: i64::try_from(asked.input_tokens).unwrap_or(i64::MAX),
                 cost_usd: asked.cost_usd,
+                url: Some(at.to_string()),
             };
             if let Err(e) = crate::core::blocking(move || store.record_model_choice(&row)).await {
                 tracing::warn!(error = %e, "could not record what a page was taken for");
@@ -290,6 +292,7 @@ impl GatewayModel {
                 took_ms: asked.took.as_millis().min(i64::MAX as u128) as i64,
                 input_tokens: i64::try_from(asked.input_tokens).unwrap_or(i64::MAX),
                 cost_usd: asked.cost_usd,
+                url: None,
             };
             tokio::spawn(async move {
                 if let Err(e) = crate::core::blocking(move || store.record_model_choice(&row)).await {
@@ -1245,16 +1248,20 @@ pub(super) mod tests {
         let judge = gateway.page_judge(of_a_run()).expect("the chooser is put pages");
 
         let started = std::time::Instant::now();
-        judge.note("page", "hornbach.nl", "Client Challenge JavaScript is disabled in your browser.");
+        let at = Url::parse("https://www.hornbach.nl/p/vloerolie/123/").unwrap();
+        judge.note("page", &at, "Client Challenge JavaScript is disabled in your browser.");
         assert!(started.elapsed() < Duration::from_millis(100), "noting a page does not wait for Jev");
 
         let rows = choices_once_written(&store).await;
         let row = &rows[0];
         assert_eq!((row.role.as_str(), row.mode.as_str(), row.default_tier.as_str(), row.tier.as_deref()), ("fetch_page", "shadow", "page", Some("bot_check")));
         assert_eq!((row.used, row.reason.as_deref(), row.confidence, row.run_id, row.account_id), (false, Some("shadow"), Some(0.93), Some(9), Some(3)));
-        // What was sent names no shop.
+        // The row says which page it was, so the two answers can be held
+        // against it.
+        assert_eq!(row.url.as_deref(), Some("https://www.hornbach.nl/p/vloerolie/123/"));
+        // What was sent names no shop and no address.
         let sent = String::from_utf8(jev.received_requests().await.unwrap()[0].body.clone()).unwrap();
-        assert!(!sent.contains("hornbach.nl"), "{sent}");
+        assert!(!sent.contains("hornbach") && !sent.contains("vloerolie"), "{sent}");
     }
 
     #[tokio::test]
@@ -1262,7 +1269,7 @@ pub(super) mod tests {
         let (store, _dir) = store();
         let jev = jev_reads_a_page_as("gone", 0.3).await;
         let gateway = choosing(&target("cheap", Scripted::new(&[])), &target("standard", Scripted::new(&[])), Chooser::for_tests(&jev.uri(), false), Some(store.clone()));
-        gateway.page_judge(of_a_run()).unwrap().note("blocked", "shop.example", "Not here any more.");
+        gateway.page_judge(of_a_run()).unwrap().note("blocked", &Url::parse("https://shop.example/p/1").unwrap(), "Not here any more.");
         let rows = choices_once_written(&store).await;
         assert_eq!((rows[0].default_tier.as_str(), rows[0].tier.as_deref(), rows[0].reason.as_deref(), rows[0].used), ("blocked", Some("gone"), Some("unsure"), false));
     }

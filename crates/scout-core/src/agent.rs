@@ -824,7 +824,7 @@ pub fn build_agent(
     // Where the routes file asks for it, the chooser is put the pages in
     // doubt that fetch_page reads, in shadow: see `Gateway::page_judge`.
     let judge = d.gateway.page_judge(crate::llm::Ctx::of_run(d.metrics, account_id, &observer)).map(|judge| {
-        std::sync::Arc::new(move |rules: &'static str, host: &str, text: &str| judge.note(rules, host, text)) as crate::tools::fetch::Judged
+        std::sync::Arc::new(move |rules: &'static str, at: &url::Url, text: &str| judge.note(rules, at, text)) as crate::tools::fetch::Judged
     });
     let model = d.gateway.model(crate::llm::Role::Main, crate::llm::Ctx::of_run(d.metrics, account_id, &observer));
     let mut builder = rig::agent::AgentBuilder::new(model)

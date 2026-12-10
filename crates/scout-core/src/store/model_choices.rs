@@ -142,7 +142,7 @@ mod tests {
             store.conn().execute_batch("ALTER TABLE model_choices DROP COLUMN url; UPDATE schema_version SET version = 31").unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 32);
+        assert_eq!(store.schema_version().unwrap(), 33);
         let mut page = row();
         page.url = Some("https://shop.example/p/1".into());
         store.record_model_choice(&page).unwrap();

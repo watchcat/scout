@@ -37,6 +37,14 @@ single cheapest, not every day); and a calendar that cannot answer
 falls back silently to today's per-day search, with no new failure
 mode shown to the traveller.
 
+Changed after a review of this text on the same day: the calendar runs
+beside the per-day search for a week before it replaces it ("Shadow
+first"); what a traveller loses at ±3 is written down; the cost is
+given for a run and not only for a call; a failed calendar hands its
+claim back; a range refused for its first day is asked once more
+without it; and the desk's prompt in `flights.rs` is among the things
+that change.
+
 ## What is there today
 
 Read from the code on 2026-12-10.
@@ -50,6 +58,8 @@ Read from the code on 2026-12-10.
 | Ignav prices are labelled, never bookable: `verified` → `PriceStatus::Approximate`, anything else → `Unconfirmed`; Duffel is `Bookable`. `rank` warns when the cheapest row is a price nobody can pay | `tools/ignav.rs`, `flight`; `tools/duffel.rs`, `PriceStatus`, `rank` |
 | `by_date` is each day's raw minimum before the currency filter and before duplicates are removed, with no `price_status`: a day's figure can be an approximate fare in another currency than the picks | `tools/duffel.rs`, `DayPrice::new`; board, "Four things a flight search says wrongly" (3) |
 | `rank` computes the top-level `fastest` from every comparable row, then truncates `rows` to `ROW_CAP = 7` cheapest **before** `group` chooses the picks — so Fastest picks come from the seven cheapest, and a quickest flight outside them is quotable (top-level field, the "takes longer" note) but cannot be parked on a trip or looked up for booking links, because only picks are remembered | `tools/duffel.rs`, `rank`, `group`, `ROW_CAP`; `FlightSearchTool::call` (`shown.remember(…, out.picks.all(), …)`) |
+| The flight desk's prompt tells the model `flex_days (max 3)`, and the guidance that follows a window search calls `by_date` "the cheapest fare per day", with no word for a figure that is an estimate | `flights.rs`, the desk's preamble and `WINDOW_GUIDANCE` |
+| A run spends the allowance, not the window: every measured flexible run bought `4 + 2 × flex_days` day-searches where one pass over the window needs `1 + 2 × flex_days`, three more every time. What the three were has not been read from the traces | board, "The flight desk spends its whole search allowance"; `docs/how-flight-search-works.md`, 7.9 |
 | Ignav is optional: `search_flights` is registered when at least one provider is configured, and either alone can answer | `tools/duffel.rs`, `FlightSearchTool`; `config.rs`, `IGNAV_API_KEY` |
 | Ignav requests go through `send_with_retry("ignav")`, are recorded per day-search in `/stat` (`note_search`), and the client already takes a configurable `base_url`, which its `wiremock` tests use | `tools/ignav.rs`, `IgnavClient`; `tools/duffel.rs`, `note_search` |
 
@@ -94,9 +104,10 @@ API before any code depends on it.
 | Scope | The calendar path, wider windows (±15) on it, and the Fastest-from-all-rows fix, in one spec, built as separable steps |
 | How calendar prices are confirmed | The cheapest few days get exact searches; calendar-only days appear in `by_date` as estimates and never become picks |
 | How many days are confirmed | `CONFIRM_DAYS = 3`, the named day always among them (below) |
-| When the calendar cannot answer | Silent fallback to today's per-day search over the nearest days; the reply says which days were actually searched, as it already does for days the allowance could not afford |
+| How the calendar earns the right to choose | In shadow first: at ±3 the per-day search answers as today and the calendar is bought beside it, for one more request, so its choice of days is held against all seven. It chooses for real only after that reading ("Shadow first") |
+| When the calendar cannot answer | Silent fallback to today's per-day search over the nearest days; the reply says which days were actually searched, as it already does for days the allowance could not afford. The failed calendar's claim is handed back, and a range refused for its first day is asked once more without that day before falling back |
 | New configuration | None. The calendar is used whenever Ignav is configured, exactly as Ignav's exact search is today; the fallback is what makes that safe |
-| What the model is told | The tool's output and notes say which days are estimates and which were searched. The parameter description's max follows the path: ±15 with Ignav, ±3 without |
+| What the model is told | The tool's output and notes say which days are estimates and which were searched, and the desk's own guidance for `by_date` says the same. The parameter description's max and the desk's prompt follow the path: ±15 with Ignav, ±3 without |
 
 The numbers in this design — 3 confirmed days, ±15, 31 dates — are
 starting values held in named constants, not measurements. The reading
@@ -121,10 +132,16 @@ tool's behaviour does.
   Scout knows the origin only as an IATA code, so "today" in this
   design is UTC, clamped before sending (below), with the provider's
   refusal as the backstop.
-- How far a calendar price sits from the exact Ignav price for the
-  same day, on the days step 2 confirms anyway. This is measurable
-  from the first week of the new path at no extra spend, and it is
-  what decides whether 3 confirmed days is the right number.
+- How far a calendar price sits from the exact price for the same
+  day, and, which matters more, whether the days the calendar calls
+  cheapest are the cheapest days. Neither can be read from the days
+  the live path confirms: those are the days the calendar chose, so a
+  day it called dear that was the cheapest is never searched and never
+  seen. The shadow step measures both on all seven days of a ±3
+  window, and decides whether 3 confirmed days is the right number.
+- What a run buys beyond its first pass over the window. The cost of
+  this design for a run depends on it ("The allowance, and what it
+  costs"), and the traces of the measured runs have not been read.
 
 ## The pieces
 
@@ -137,6 +154,7 @@ flight tools learns that a calendar exists.
 | `CalendarDay` (new, `tools/ignav.rs`) | One date: `date`, `return_date` when the trip returns, `cheapest: Option<f64>`, `currency: Option<String>`, `price_status: Option<PriceStatus>`. `None` price is a checked day with no fare (`no_price`), not a gap |
 | `FlightSearchTool::call` (changed, `tools/duffel.rs`) | Chooses the path: calendar when the window is flexible and Ignav is configured, per-day otherwise or on fallback. Owns the confirm selection and the notes that say which days are which |
 | `FlightBudget::grant_calendar` (new, `tools/budget.rs`) | The allowance for a calendar window: `1 + CONFIRM_DAYS` in place of `2 × flex_days`, widest-grant-wins as `grant_window` does today. Also holds the calendar memo, beside the day memo |
+| `FlightBudget::hand_back` (new, `tools/budget.rs`) | Returns one claimed unit. There is none today: a claim, once made, is spent. Used for a calendar that failed, which Ignav does not bill, so the fallback's days are not paid for with a request nobody was charged for |
 | `DayPrice` (changed, `tools/duffel.rs`) | Gains `price_status: Option<PriceStatus>` and `confirmed: bool`, so a day's figure carries the same claim its source makes. For a confirmed day the figure is the cheapest flight **after** the currency filter, with that flight's status — the board's `by_date` complaint, fixed for the days that have flights |
 | `rank` (changed, `tools/duffel.rs`) | `group` chooses the picks from every comparable row; `rows` is truncated to `ROW_CAP` for display after the picks are chosen |
 
@@ -155,8 +173,10 @@ search_flights(origin, destination, departure_date, flex_days = 7, return_date?)
    ▼  Ignav configured and flex_days ≥ 1
 Calendar range: departure ± flex_days, clamped (below), one request
    │
-   ├─ calendar failed ──► per-day path over the nearest ±3 days,
-   │                      remaining days named as unchecked in a note
+   ├─ refused for its first day ──► once more, without that day
+   ├─ calendar failed ──► its claim handed back; per-day path over
+   │                      the nearest ±3 days, remaining days named
+   │                      as unchecked in a note
    ▼
 Confirm selection: the named day, always; then the cheapest
 CONFIRM_DAYS − 1 other priced days (ties: nearer the named day,
@@ -185,12 +205,24 @@ already applies to flights). A priced day in another currency stays in
 the rest; if it is the named day it is still confirmed, and `rank`
 sorts its flights out as it does today.
 
+**Neighbouring days.** The two cheapest other days will often be next
+to each other at nearly one price, so three confirmed days can be one
+cheap patch of the window and nothing from the rest of it. Left as it
+is: the traveller asked for the cheapest. The shadow reading says how
+often it happens, and whether one of the three should be kept for the
+cheapest day on the other side of the named one.
+
 **Clamping.** The range sent is the window as asked, cut to what can
 be priced: the start is not before today (UTC — the origin's own
-timezone is not Scout's to know from a code, and the provider's
-`unsupported_search` refusal is the backstop the fallback then
-handles), and the whole range spans at most 31 days, which
-`CALENDAR_MAX_FLEX_DAYS = 15` already guarantees. Days cut by the
+timezone is not Scout's to know from a code), and the whole range
+spans at most 31 days, which `CALENDAR_MAX_FLEX_DAYS = 15` already
+guarantees. UTC's today is yesterday at an origin east of Greenwich
+for some hours of every day, up to fourteen at the far end, and a
+range that starts on it is refused whole as `unsupported_search`.
+Falling back there would buy seven day-searches for a calendar that
+was one day too wide, so a range refused that way is asked once more
+with its first day cut, and only a second refusal falls back. The
+refused request is unbilled and its claim is handed back. Days cut by the
 clamp are named in the same unchecked-days note as fallback days;
 silently answering a narrower window than was asked is the failure
 this project's notes exist to prevent.
@@ -210,6 +242,40 @@ request — the model's comparisons are what spend the allowance today
 A calendar that failed is not kept, so a fallback day can still be
 re-asked, as a failed day-search can today.
 
+## Shadow first
+
+Jev's choice of tier was written down for a week before any run went
+where it said, and its reading of pages is being written down now.
+The calendar is given the same week, for the same reason: what it
+would get wrong cannot be seen once it is the one choosing.
+
+In shadow a flexible search is today's, to the letter: every day of
+the window is bought, `by_date` and the picks come from those
+searches, the cap stays ±3 and the traveller is told nothing new. One
+calendar request for the same window is bought beside it, claimed from
+an allowance one unit wider than `grant_window`'s, and its failure
+changes nothing but a log line. With every day known both ways, one
+line a search says, in the style of the memo line:
+
+- the three days the calendar would have confirmed, beside the three
+  cheapest days by exact search, and whether the cheapest day of all
+  was among the calendar's three;
+- the same for the cheapest **bookable** day, which is Duffel's: the
+  calendar is Ignav's alone and may never rank it;
+- each day's estimate against Ignav's exact cheapest and against the
+  cheapest of both providers, as a signed difference;
+- the days it priced, the days it said `no_price` where a flight was
+  found, and how long it took.
+
+The numbers go to the `/debug` trace as well, so a search can be read
+whole. A shadow search costs $0.051 where today's costs $0.049.
+
+The calendar goes live when the reading says its three days hold the
+cheapest day, and the cheapest bookable day, often enough to answer
+for; what "often enough" is, is decided with the numbers in hand and
+written here. If they do not, `CONFIRM_DAYS` rises, or the calendar
+only orders the per-day searches, as "Reading it after a week" says.
+
 ## The allowance, and what it costs
 
 The allowance stops being a count of days in the window and becomes a
@@ -227,13 +293,43 @@ At list prices with both providers configured ($0.005 Duffel,
 $0.002 Ignav). The calendar is one Ignav request; each confirm is one
 merged day-search as today.
 
+That table is one call. A run is what is billed, and a run has so far
+spent its whole allowance:
+
+| a ±3 run | allowance | if all of it is spent |
+|---|---|---|
+| today, as measured | 4 + 6 = 10 day-searches | $0.070 |
+| with this design | 4 + 1 + 3 = 8: one calendar, seven day-searches | $0.051 |
+
+So the saving this design can promise for a ±3 run is $0.019, not the
+$0.026 the first table suggests, until it is known what the desk does
+with the four units the first call leaves it. Two things follow.
+The traces of the measured runs are read during the shadow week for
+what the three extra searches were: if they were a second pass over
+days the calendar now prices, they go by themselves; if they were
+other airports or other filters, they stay, and the base of 4 is the
+thing to look at, on its own card. And the reading after a week
+counts day-searches bought per run on the calendar path, not per
+call. At ±7 and ±15 there is no today to compare with: the run costs
+what a ±3 run does, for a window that could not be asked for at all.
+
+**What ±3 gives up.** Today each of the seven days is searched at both
+providers, so each day's figure can be a price that can be paid, and
+the cheapest bookable fare of the week is found wherever it is. With
+the calendar, four of the seven days carry an Ignav estimate and are
+never put to Duffel. A fare Duffel sells cheapest on a day Ignav ranks
+fourth is not found. That is the trade for the wider window and the
+smaller bill, and the shadow reading is what says how often it would
+have cost a traveller the better price.
+
 - `grant_calendar` replaces `grant_window` when the calendar path is
   planned: extra allowance `1 + CONFIRM_DAYS` (one for the calendar,
-  one per confirmed day), widest grant wins, as today. The fallback
-  fits inside it on a first search — base 4 + 4 covers the calendar's
-  claim plus the nearest days around the named one — and where it
-  does not, the existing unaffordable-days note already says what was
-  not searched. A loop asking route after route still meets the same
+  one per confirmed day), widest grant wins, as today. A calendar
+  that failed hands its unit back (`hand_back`), so on a first search
+  the fallback has all of 4 + 4 for its seven days. Without that the
+  count is seven exactly and one earlier search in the request leaves
+  a day unsearched; where the allowance still does not reach, the
+  existing unaffordable-days note already says what was not searched. A loop asking route after route still meets the same
   base of 4.
 - The calendar claims one unit (`claim_one`) and is recorded with
   `note_search`, so `/stat`'s flight-search count stays "searches
@@ -297,8 +393,9 @@ from — and the existing note says exactly that.
 |---|---|
 | `tools/ignav.rs` | `cheapest_dates`, `CalendarDay`, their parsing, and `wiremock` tests beside the exact search's |
 | `tools/duffel.rs` | The calendar path and confirm selection in `FlightSearchTool::call`; `CALENDAR_MAX_FLEX_DAYS`, `CONFIRM_DAYS`; `validate` and the parameter description take the wider cap and say a day beyond ±3 is scouted by calendar; `DayPrice` gains `price_status` and `confirmed`; `rank` groups before it truncates; the per-day shift factored out of `window()` |
-| `tools/budget.rs` | `grant_calendar`, the calendar memo, and their tests beside `grant_window`'s |
-| `agent.rs`, `flights.rs` | Nothing, unless the week-one reading says the desk misreads the new notes; the tool's output is the contract |
+| `tools/budget.rs` | `grant_calendar`, `hand_back`, the calendar memo, and their tests beside `grant_window`'s |
+| `flights.rs` | The desk's preamble says `flex_days (max 3)`: it takes the cap of the path, as the parameter description does. `WINDOW_GUIDANCE` calls `by_date` "the cheapest fare per day": with the calendar live it says that a day marked `confirmed` was searched for flights, that any other figure is an estimate to be given as "about", and that the cheapest day is named from the confirmed ones, with a cheaper estimate mentioned as worth a search. The tool's notes say it too, but this is the text the desk follows when it writes `by_date` out |
+| `agent.rs` | Nothing: the main prompt gives no cap for a window; the desk's does |
 | `docs/how-flight-search-works.md` | 7.4 (the allowance), 7.8 (the cost table), and section 8's window and `by_date` entries, brought to what the code does |
 | `docs/BOARD.md` | The cheapest-dates card moves to In progress pointing here; "Fastest is picked from the seven cheapest" leaves with step 1 |
 
@@ -327,7 +424,21 @@ no calendar, and the advertised window stays ±3.
   the calendar once.
 - **The budget**: `grant_calendar` grants `1 + CONFIRM_DAYS`, the
   widest grant wins over a narrower one and is not summed with it,
-  and the fallback's days claim against it.
+  the fallback's days claim against it, and a unit handed back can be
+  claimed again and is not handed back below nothing.
+- **The shadow**, against both providers mocked: the answer is
+  today's to the letter with the calendar bought beside it; a
+  calendar that fails or is slow changes no byte of it; the line
+  says which three days it would have confirmed and whether the
+  cheapest and the cheapest bookable day were among them.
+- **A range refused for its first day** is asked once more without
+  it, the cut day is in the unchecked-days note, and a second refusal
+  falls back having spent nothing on the calendar.
+- **The desk's words** (`flights.rs`): the preamble's cap is the
+  path's; the window guidance that follows a calendar search says
+  "about" for a figure that is not `confirmed` and names the cheapest
+  day from the confirmed ones, and the one that follows a per-day
+  search is today's.
 - **The ranking regression**: nine offers with the direct flight
   dearest (the board's own example) puts that flight under Fastest;
   `rows` still holds seven.
@@ -346,24 +457,41 @@ Each step deploys on its own and leaves Scout working.
    regression test. No provider change, no output change.
 2. **The calendar client.** `cheapest_dates` and `CalendarDay`, unused
    by the tool, with their tests.
-3. **The calendar path at ±3.** Confirm selection, `DayPrice`'s new
-   fields, `grant_calendar`, the notes, the fallback — inside the
-   window that exists today, so the only change a traveller can see
-   is truer `by_date` figures and a cheaper bill. Then widen:
-4. **±15.** `validate`, the parameter description, and the clamping
-   take `CALENDAR_MAX_FLEX_DAYS`; `docs/how-flight-search-works.md`
-   and the board are brought up to date in the same change.
+3. **The calendar in shadow at ±3.** Bought beside the per-day
+   search, which answers as today; the selection is computed and
+   written down, and nothing is done with it ("Shadow first"). A week
+   of it is read, with the traces of what a run buys past its first
+   pass, before the next step is begun.
+4. **The calendar path at ±3.** Confirm selection in use, `DayPrice`'s
+   new fields, `grant_calendar`, `hand_back`, the notes, the fallback,
+   the desk's guidance — inside the window that exists today. A
+   traveller sees truer `by_date` figures on the confirmed days,
+   estimates on the other four where there were searched prices, and
+   Scout a smaller bill ("What ±3 gives up"). Then widen:
+5. **±15.** `validate`, the parameter description, the desk's
+   preamble and the clamping take `CALENDAR_MAX_FLEX_DAYS`;
+   `docs/how-flight-search-works.md` and the board are brought up to
+   date in the same change.
 
 ## Reading it after a week
 
-On `/metrics` and in the log, as the board reads its other cards:
-calendar requests against exact day-searches bought
-(`flight_search` rows and the calendar log line), the share of
-flexible searches that fell back and why, and — the number this
-design is a bet on — calendar estimate against confirmed price on
-the same day, from the traces. If the estimates are routinely far
-from the exact prices, `CONFIRM_DAYS` rises or the calendar is
-demoted to ordering the per-day searches it already orders well.
+Twice. After the shadow week, from its log line and the traces: how
+often the calendar's three days held the cheapest day and the
+cheapest bookable one, how far an estimate sat from the exact price
+on all seven days and not only the chosen ones, how often two of the
+three were neighbours, how often it failed or said `no_price` where
+flights were found, and what the measured runs bought past their
+first pass. That reading decides whether step 4 is built as written.
+
+After a week live, on `/metrics` and in the log, as the board reads
+its other cards: calendar requests against exact day-searches bought
+for a **run** and not for a call (`flight_search` rows and the
+calendar log line), the share of flexible searches that fell back or
+were asked twice and why, and estimate against confirmed price on
+the confirmed days, which by then is a check on drift and no longer
+the evidence. If the estimates are routinely far from the exact
+prices, `CONFIRM_DAYS` rises or the calendar is demoted to ordering
+the per-day searches it already orders well.
 If they hold, the natural next question is a month view, which the
 same 31 days already nearly is.
 

@@ -528,8 +528,8 @@ pub struct FlightResults {
     pub fastest: Option<Flight>,
     /// Every comparable offer, cheapest first, capped at [`ROW_CAP`].
     pub rows: Vec<Flight>,
-    /// The same offers grouped into the three questions people actually
-    /// ask. This is what a reply should present.
+    /// Every comparable offer, not only `rows`, grouped into the three
+    /// questions people actually ask. This is what a reply should present.
     pub picks: Picks,
     pub notes: Vec<String>,
 }
@@ -672,14 +672,18 @@ pub fn rank(flights: Vec<Flight>) -> Option<FlightResults> {
             split.price, split.airline
         ));
     }
+    // The picks are chosen from every comparable row, and only then is
+    // the flat list cut: the cap is what stays readable, not a bound on
+    // the ranking. Cut first, Fastest was the quickest of the seven
+    // cheapest, and the quickest flight of all was named in `fastest`
+    // and under no heading.
+    let picks = group(&rows, &mut notes);
     if rows.len() > ROW_CAP {
         notes.push(format!(
             "{found} comparable offers were found; the picks below are chosen from them"
         ));
         rows.truncate(ROW_CAP);
     }
-
-    let picks = group(&rows, &mut notes);
     Some(FlightResults { currency, found, cheapest, fastest, rows, picks, notes })
 }
 
@@ -2152,6 +2156,26 @@ mod tests {
             "a truncated set must say how many there were, got: {:?}",
             ranked.notes
         );
+    }
+
+    #[test]
+    fn the_quickest_flight_is_a_fastest_pick_though_it_is_not_among_the_seven_cheapest() {
+        // Eight connecting flights, each a little dearer and a little
+        // quicker than the last, and one direct flight dearer than all of
+        // them. The seven cheapest do not hold it.
+        let mut many: Vec<Flight> =
+            (0..8u32).map(|i| option(&format!("slow{i}"), 100.0 + 10.0 * f64::from(i), 900 - 10 * i)).collect();
+        many.push(option("direct", 400.0, 180));
+
+        let ranked = rank(many).unwrap();
+
+        assert_eq!(ranked.fastest.as_ref().unwrap().offer_id, "direct");
+        assert_eq!(ids(&ranked.picks.fastest)[0], "direct", "the flight named as the quickest is under Fastest");
+        assert!(ranked.picks.all().iter().any(|f| f.offer_id == "direct"), "so it is remembered and can be booked");
+        // The flat list is still the seven cheapest, and says of how many.
+        assert_eq!(ranked.rows.len(), ROW_CAP);
+        assert!(!ids(&ranked.rows).contains(&"direct"));
+        assert_eq!(ranked.found, 9);
     }
 
     #[test]

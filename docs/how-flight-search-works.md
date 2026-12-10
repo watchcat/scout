@@ -199,7 +199,7 @@ flowchart TD
     D -- no --> F{{"Allowance left?"}}
     F -- yes --> G["Bought: Duffel and Ignav<br/>at the same time.<br/>Counted for /stat.<br/>Kept in the memo if it succeeded."]
     F -- no --> H["Not bought.<br/>A note names the day.<br/>If no day of the call can<br/>be served: an error instead."]
-    E --> K["rank: one currency,<br/>sorted by price, no duplicates,<br/>notes, the seven cheapest kept.<br/>group: Cheapest, Fastest,<br/>Best balance, two each at most."]
+    E --> K["rank: one currency,<br/>sorted by price, no duplicates,<br/>notes.<br/>group, from every row: Cheapest,<br/>Fastest, Best balance, two each<br/>at most. The seven cheapest kept."]
     G --> K
     K --> N["The picks are remembered<br/>for this chat for 45 minutes.<br/>Output: route, found, picks,<br/>by_date, notes"]
 ```
@@ -451,10 +451,11 @@ travel on every row, into the findings and into the reply's wording.
 5. Names the cheapest of all the rows, and the fastest among the rows that
    state a duration.
 6. Writes most of its notes ([section 4.3](#43-the-notes)).
-7. Keeps the seven cheapest rows. Seven is what stays readable on a phone
-   once each option carries an itinerary line. One search can return
-   hundreds of offers: 1,416 on a measured AMS–HKG return.
-8. Groups those seven rows into picks.
+7. Groups every comparable row into picks.
+8. Keeps the seven cheapest rows for the flat list. Seven is what stays
+   readable on a phone once each option carries an itinerary line. One
+   search can return hundreds of offers: 1,416 on a measured AMS–HKG
+   return.
 
 The code treats a price as **the whole trip for all passengers**, as the
 provider states it.
@@ -1069,13 +1070,6 @@ served from the memo is not one.
 
 **Searching and ranking**
 
-- **The picks are chosen from the seven cheapest rows.** On a route with
-  hundreds of offers, the quickest flight of all may not be among them. It
-  is still returned in the top-level `fastest` field, and the "takes longer
-  than the quickest" note is about it. Under the Fastest heading the
-  traveller sees the quickest of the seven that Cheapest has not already
-  taken. Only picks are remembered, so a flight that is not a pick cannot
-  be parked on a trip, or looked up for booking links, from that search.
 - **A date in the past is not refused in Rust.** Neither is a well-formed
   code for the wrong airport. The guard for the date is the prompt, which
   gives the desk today's date. A past date that gets through is refused by

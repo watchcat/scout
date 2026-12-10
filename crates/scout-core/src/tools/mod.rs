@@ -1,6 +1,7 @@
 pub mod bol;
 pub mod browser;
 pub mod budget;
+pub mod calendar;
 pub mod consent;
 pub mod delivery;
 pub mod duffel;

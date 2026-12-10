@@ -115,23 +115,10 @@ after a week (below) is what moves them.
 
 ## What is not yet verified
 
-Step 0 of the build order settles these against the live API with
-Scout's own key. A "no" to any of them changes this design before the
-tool's behaviour does.
+Step 0 of the build order asked the live API what it could, with
+Scout's own key; what it answered is the next section. These two are
+left, and the shadow week settles them.
 
-- The response shape above on a real Scout route (AMS→LIS, one-way and
-  round trip with `stay_days`): the `dates` array, per-date `status`,
-  the `price.status` values actually returned (is `verified` among
-  them?), one currency across the range, and `observed_at`.
-- That `cabin_class` is accepted spelled as Scout's exact search sends
-  it (lowercase), and `max_stops` likewise — the docs say the calendar
-  takes the one-way parameters, but Scout has been bitten by a field a
-  sibling endpoint refuses (booking-links rejects `market`).
-- The 424 and `unsupported_search` error bodies, and whether a range
-  whose start is yesterday (UTC) but today at the origin is refused —
-  Scout knows the origin only as an IATA code, so "today" in this
-  design is UTC, clamped before sending (below), with the provider's
-  refusal as the backstop.
 - How far a calendar price sits from the exact price for the same
   day, and, which matters more, whether the days the calendar calls
   cheapest are the cheapest days. Neither can be read from the days
@@ -142,6 +129,49 @@ tool's behaviour does.
 - What a run buys beyond its first pass over the window. The cost of
   this design for a run depends on it ("The allowance, and what it
   costs"), and the traces of the measured runs have not been read.
+
+## What the probe found (2026-12-10)
+
+`scripts/ignav-calendar-probe.py`, run once at 20:30 UTC with market
+`NL`: seven calendar requests and three exact ones.
+
+1. **The shape is as documented.** AMS→LIS one-way, 31 days: 200 in
+   1.5 s, top-level `dates`, `destination`, `observed_at`, `origin`;
+   31 entries, each with `departure_date`, `price`, `status`. The probe
+   did not check that the entries come in date order, and nothing in
+   the design depends on it.
+2. **Every date was `priced`, so an unpriced entry has not been seen.**
+   All 31 had `price.amount`, `price.currency`, `price.status`. What a
+   `no_price` entry carries as its `price` is still the documentation's
+   word; the client takes a missing or null price as no price.
+3. **A round trip's entries carry `return_date`.** Seven days with
+   `stay_days: 7`: 200 in 3.3 s, the same keys and `return_date`.
+4. **`cabin_class: "economy"` and `max_stops: 0` are accepted**, spelled
+   as the exact search sends them: 200 in 1.0 s.
+5. **One currency across every range: EUR.**
+6. **Every price was `unverified`.** `verified` was not among the
+   statuses in any of the four answers.
+7. **A range too early or too long is a 400, not `unsupported_search`.**
+   A range starting yesterday (UTC):
+   `{"error":{"type":"invalid_request","code":"departure_date_in_past","message":"departure_date cannot be earlier than today at the origin airport.","field":"departure_date_range.start"}}`.
+   Thirty-two days:
+   `{"error":{"type":"invalid_request","code":"invalid_date_range","message":"departure_date_range must include 1 to 31 dates.","field":"departure_date_range"}}`.
+   Each came back in 0.4 s.
+8. **"Today" is the origin's.** NRT→SIN starting 2026-12-10, asked at
+   20:30 UTC when it was already the 11th in Tokyo, was refused with
+   the same `departure_date_in_past` body. A range from AMS starting
+   the same day was answered. So the retry without the first day
+   ("Clamping") is needed, and the refusal to key it on is status 400
+   with code `departure_date_in_past`.
+9. **The estimate was the exact price on all three days tried.**
+   Cheapest, middle and dearest of the 31, each against
+   `/fares/one-way` for the same day: 86.0 and 86.0, 107.0 and 107.0,
+   159.0 and 159.0. Three days on one route say the calendar is not
+   wild; whether its cheapest days are the cheapest days is the shadow
+   week's question.
+
+Not seen: a 424 `unable_to_complete_request`, which the probe had no
+way to provoke.
 
 ## The pieces
 
@@ -218,7 +248,8 @@ timezone is not Scout's to know from a code), and the whole range
 spans at most 31 days, which `CALENDAR_MAX_FLEX_DAYS = 15` already
 guarantees. UTC's today is yesterday at an origin east of Greenwich
 for some hours of every day, up to fourteen at the far end, and a
-range that starts on it is refused whole as `unsupported_search`.
+range that starts on it is refused whole: a 400 with the code
+`departure_date_in_past` (the probe, point 8).
 Falling back there would buy seven day-searches for a calendar that
 was one day too wide, so a range refused that way is asked once more
 with its first day cut, and only a second refusal falls back. The

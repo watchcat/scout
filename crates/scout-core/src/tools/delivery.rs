@@ -841,6 +841,10 @@ pub struct Looked {
     /// `page_key`, each with the price its own data gave where it gave
     /// one. An address that is not here was not read.
     pub pages: HashMap<String, Option<String>>,
+    /// Whether `pages` is this request's memory of what was read. False
+    /// where nobody kept one: a comparison with no desk, and then an
+    /// address missing from `pages` says nothing of whether it was read.
+    pub reads_known: bool,
 }
 
 /// How a shop's page is asked for.

@@ -397,6 +397,26 @@ pub fn compare_with(args: &CompareArgs, looked: &Looked) -> Result<Comparison, P
             break;
         }
     }
+    // A pick is what the reply leads with. One whose page nobody read has
+    // a search result's price: it may be right, and the reply says which
+    // it is. `best_per_unit` is a pick only with a bulk advantage.
+    if looked.reads_known {
+        let mut unread: Vec<&Row> = Vec::new();
+        if !best_single.page_read {
+            unread.push(&best_single);
+        }
+        if bulk_advantage && !best_per_unit.page_read {
+            unread.push(&best_per_unit);
+        }
+        if !unread.is_empty() {
+            let named: Vec<String> = unread.iter().map(|row| format!("{:?}", row.title)).collect();
+            notes.push(format!(
+                "the page of {} was not read in this request: the price is a search result's and was not checked on \
+                 the page — say so beside it, and do not call it confirmed",
+                named.join(" and ")
+            ));
+        }
+    }
     if mixed {
         let (without, with) = if best_per_unit.shipping_known {
             (&best_single, &best_per_unit)
@@ -593,6 +613,7 @@ impl Tool for ComparePricesTool {
         let mut looked = desk.terms_for(&unstated_cheapest_first(&args)).await;
         let addresses: Vec<Url> = args.offers.iter().filter_map(|o| Url::parse(o.url.trim()).ok()).collect();
         looked.pages = desk.pages_read(&addresses);
+        looked.reads_known = true;
         let comparison = compare_with(&args, &looked)?;
         for source in ["offer", "delivery_page", "unknown"] {
             desk.count_compared(source, comparison.rows.iter().filter(|r| r.shipping_source == source).count());
@@ -1001,6 +1022,7 @@ mod tests {
             not_looked_up: Vec::new(),
             country: delivery::country("NL"),
             pages: HashMap::new(),
+            reads_known: false,
         }
     }
 
@@ -1101,6 +1123,40 @@ mod tests {
         let out = compare_with(&args(offers()), &silent).unwrap();
         assert!(out.rows.iter().find(|r| r.title == "read").unwrap().page_read);
         assert!(!out.notes.iter().any(|n| n.contains("page's own data")), "got: {:?}", out.notes);
+    }
+
+    #[test]
+    fn a_pick_whose_page_was_not_read_is_said_to_be_one_where_that_is_known() {
+        let offers = || vec![offer("single", 12.0, 1, None), offer("pack", 27.0, 5, None), offer("runner-up", 13.0, 1, None)];
+        let read = |titles: &[&str]| Looked {
+            reads_known: true,
+            pages: titles.iter().map(|t| (delivery::page_key(&Url::parse(&format!("https://shop.example/{t}")).unwrap()), None)).collect(),
+            ..Looked::default()
+        };
+        let unread_note = |out: &Comparison| out.notes.iter().filter(|n| n.contains("was not read")).cloned().collect::<Vec<_>>();
+
+        // The per-unit pick is the one off a search result.
+        let out = compare_with(&args(offers()), &read(&["single", "runner-up"])).unwrap();
+        let said = unread_note(&out);
+        assert_eq!(said.len(), 1, "got: {:?}", out.notes);
+        assert!(said[0].contains("\"pack\"") && !said[0].contains("\"single\""), "got: {}", said[0]);
+        assert!(said[0].contains("search result"), "got: {}", said[0]);
+
+        // Both picks: one note, naming both. A runner-up is nobody's pick.
+        let out = compare_with(&args(offers()), &read(&["runner-up"])).unwrap();
+        let said = unread_note(&out);
+        assert_eq!(said.len(), 1);
+        assert!(said[0].contains("\"single\"") && said[0].contains("\"pack\""), "got: {}", said[0]);
+        let out = compare_with(&args(offers()), &read(&["single", "pack"])).unwrap();
+        assert!(unread_note(&out).is_empty(), "got: {:?}", out.notes);
+
+        // With no bulk advantage the reply has one pick, and only it is spoken of.
+        let no_bulk = || vec![offer("single", 5.0, 1, None), offer("pack", 27.0, 5, None)];
+        let out = compare_with(&args(no_bulk()), &read(&["single"])).unwrap();
+        assert!(unread_note(&out).is_empty(), "got: {:?}", out.notes);
+
+        // Where nobody knows what was read, nothing is said of it.
+        assert!(unread_note(&compare(&args(offers())).unwrap()).is_empty());
     }
 
     #[test]
@@ -1230,6 +1286,7 @@ mod tests {
             not_looked_up: Vec::new(),
             country: delivery::country("NL"),
             pages: HashMap::new(),
+            reads_known: false,
         };
         let compared = |terms: Terms, page: &str| compare_with(&args(vec![offer("at-the-shop", 10.0, 1, None)]), &with_page(terms, page)).unwrap();
         let at_the_cap = format!("https://shop.example/{}", "x".repeat(MAX_PAGE_ADDRESS_CHARS - "https://shop.example/".len()));
@@ -1265,6 +1322,7 @@ mod tests {
             not_looked_up: vec!["fifth.example".to_string(), "sixth.example".to_string()],
             country: delivery::country("NL"),
             pages: HashMap::new(),
+            reads_known: false,
         };
         let out = compare_with(&args(vec![offer("a", 10.0, 1, None)]), &asked).unwrap();
         assert!(
@@ -1380,7 +1438,15 @@ mod tests {
 
         let out = tool.call(args(offers())).await.unwrap();
 
-        assert_eq!(serde_json::to_value(&out).unwrap(), serde_json::to_value(compare(&args(offers())).unwrap()).unwrap());
+        // One note more than the comparison with no desk: with a desk the
+        // request's memory of what was read is known, and the pick's page
+        // was not read. Everything else is unchanged.
+        let plain = compare(&args(offers())).unwrap();
+        assert_eq!(out.notes.len(), plain.notes.len() + 1);
+        assert!(out.notes.iter().any(|n| n.contains("was not read") && n.contains("at the shop")), "got: {:?}", out.notes);
+        let mut changed = serde_json::to_value(&out).unwrap();
+        changed["notes"] = serde_json::to_value(&plain.notes).unwrap();
+        assert_eq!(changed, serde_json::to_value(&plain).unwrap());
         assert!(!out.notes.iter().any(|n| n.contains("country") || n.contains("delivery page")), "nothing is said of it: {:?}", out.notes);
         assert_eq!(w.asked().await, (vec![], 0));
         // The offers are counted all the same.

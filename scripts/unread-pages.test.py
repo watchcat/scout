@@ -804,5 +804,51 @@ class Database(unittest.TestCase):
             self.assertEqual((window["since"], window["until"]), ("2026-11-01", "2026-11-09"))
 
 
+class Picks(unittest.TestCase):
+    """What compare_prices says of its picks' pages, since rows carry page_read."""
+
+    A = offer("https://shop-a.example/p/1", 10.0)
+    B = offer("https://shop-b.example/p/2", 27.0)
+
+    @staticmethod
+    def answered(single_read, per_unit_read, bulk=True, notes=()):
+        row = lambda o, read: dict(o, shipping_source="unknown", page_read=read)
+        return json.dumps({
+            "best_single": row(Picks.A, single_read), "best_per_unit": row(Picks.B, per_unit_read),
+            "bulk_advantage": bulk, "rows": [row(Picks.A, single_read), row(Picks.B, per_unit_read)],
+            "notes": list(notes),
+        })
+
+    def picks(self, result):
+        return up.measure([compare(1, 0, [self.A, self.B], result=result)])["picks"]
+
+    def test_a_comparison_with_an_unread_pick_is_counted_once(self):
+        p = self.picks(self.answered(True, False))
+        self.assertEqual((p["marked"], p["unread_pick"], p["unread_single"], p["unread_per_unit"]), (1, 1, 0, 1))
+        both = self.picks(self.answered(False, False))
+        self.assertEqual((both["unread_pick"], both["unread_single"], both["unread_per_unit"]), (1, 1, 1))
+
+    def test_the_second_pick_counts_only_where_it_is_one(self):
+        # With no bulk advantage the reply has one pick, and best_per_unit is not it.
+        p = self.picks(self.answered(True, False, bulk=False))
+        self.assertEqual((p["marked"], p["unread_pick"], p["unread_per_unit"]), (1, 0, 0))
+
+    def test_a_trace_from_before_the_mark_is_not_counted_at_all(self):
+        for result in ("{}", None, "", json.dumps({"best_single": dict(self.A), "best_per_unit": dict(self.B)})):
+            p = self.picks(result)
+            self.assertEqual((p["marked"], p["unread_pick"]), (0, 0), result)
+
+    def test_a_price_the_page_does_not_give_is_counted_by_its_note(self):
+        note = "\"A thing\" was offered at 27 EUR, and the page's own data gives 31.99 EUR for the product at that address"
+        p = self.picks(self.answered(True, True, notes=[note, "no offer states shipping"]))
+        self.assertEqual(p["disagreed"], 1)
+
+    def test_the_report_says_how_many_comparisons_had_an_unread_pick(self):
+        m = up.measure([compare(1, 0, [self.A, self.B], result=self.answered(True, False)),
+                        compare(2, 0, [self.A, self.B], result=self.answered(True, True))])
+        text = up.report(m, top=5, window="two runs")
+        self.assertIn("a pick whose page was not read: 1 of 2", text)
+
+
 if __name__ == "__main__":
     unittest.main()

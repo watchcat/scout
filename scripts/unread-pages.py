@@ -93,6 +93,13 @@ beside them, from the result the trace keeps. A trace from before has no
 such word, and its offers count as they were handed over: the offer's
 where one was stated, nobody's where not. So does a result that does not
 account for every offer, such as one cut off at the trace's limit.
+
+Since 2026-12-11 a comparison's rows say whether fetch_page read each
+offer's address in that request (page_read). "A pick whose page was not
+read" counts the comparisons whose smallest-pack pick, or whose per-unit
+pick where there was a bulk advantage, was such an offer. Listings from
+search_bol, the eBay and Marktplaats searches and ask_shops count as read
+from the deploy that made them say so; before it they count as unread.
 """
 import argparse
 import collections
@@ -259,6 +266,25 @@ def shipping_sources(given, result):
     return ["unknown" if o.get("shipping") is None else "offer" for o in given]
 
 
+PRICE_DISAGREES = "the page's own data gives"
+
+
+def picks_read(result):
+    """What a comparison says of its picks' pages: (single unread, per-unit
+    unread, notes of a price the page does not give), or None for a trace
+    from before rows carried page_read. best_per_unit is a pick only with a
+    bulk advantage; without one the reply has one pick."""
+    answered = loads(result)
+    if not isinstance(answered, dict):
+        return None
+    single, per_unit = answered.get("best_single"), answered.get("best_per_unit")
+    if not isinstance(single, dict) or not isinstance(single.get("page_read"), bool):
+        return None
+    second = answered.get("bulk_advantage") is True and isinstance(per_unit, dict) and per_unit.get("page_read") is False
+    notes = answered.get("notes") if isinstance(answered.get("notes"), list) else []
+    return (single["page_read"] is False, second, sum(1 for n in notes if isinstance(n, str) and PRICE_DISAGREES in n))
+
+
 def walls(counts):
     """Pages a wall kept back: blocked, a notice taken for the page, or not
     opened because the host had already refused one."""
@@ -292,6 +318,7 @@ def measure(rows, accounts=None):
     fetch = collections.Counter()
     notices = collections.Counter()   # phrase -> block notices it gave away
     offers = collections.Counter()
+    picks = collections.Counter()
     offered = collections.Counter()
     product = collections.Counter()
     hosts = collections.defaultdict(collections.Counter)
@@ -342,6 +369,13 @@ def measure(rows, accounts=None):
                 offers["calls_stating_none"] += bool(given) and len(unstated) == len(given)
                 for source in shipping_sources(given, result):
                     offers["from_" + source] += 1
+                said = picks_read(result)
+                if said is not None:
+                    picks["marked"] += 1
+                    picks["unread_single"] += said[0]
+                    picks["unread_per_unit"] += said[1]
+                    picks["unread_pick"] += said[0] or said[1]
+                    picks["disagreed"] += said[2]
                 for o in given:
                     counts = touch(host(o.get("url")))
                     counts["offers"] += 1
@@ -401,7 +435,7 @@ def measure(rows, accounts=None):
         counts["runs"] = len(seen_in[name])
         counts["accounts"] = len(used_by[name])
     fetch["requested"] = requested(fetch)
-    return {"fetch": fetch, "notices": notices, "offers": offers, "offered": offered, "product": product, "hosts": dict(hosts)}
+    return {"fetch": fetch, "notices": notices, "offers": offers, "picks": picks, "offered": offered, "product": product, "hosts": dict(hosts)}
 
 
 def at_least(part, whole, threshold):
@@ -446,6 +480,7 @@ def summed(rows):
 
 def report(m, top, window, min_accounts=2):
     f, o, of, p = m["fetch"], m["offers"], m["offered"], m["product"]
+    k = m["picks"]
     r = rule(m)
     said = lambda met: "met" if met else "not met"
     shops_unopened = of["never_opened"] - of["never_opened_listed"]
@@ -477,6 +512,10 @@ def report(m, top, window, min_accounts=2):
         f"  calls where no offer stated shipping: {o['calls_stating_none']} ({pct(o['calls_stating_none'], o['calls'])})",
         f"  shipping as compared: the offer's {o['from_offer']}, from the shop's delivery page {o['from_delivery_page']}, "
         f"unknown {o['from_unknown']} ({pct(o['from_unknown'], o['offers'])})",
+        f"  comparisons that say whether their pages were read: {k['marked']}; "
+        f"a pick whose page was not read: {k['unread_pick']} of {k['marked']} ({pct(k['unread_pick'], k['marked'])}) — "
+        f"the smallest pack's {k['unread_single']}, the per-unit pick's {k['unread_per_unit']}",
+        f"  offered prices the page's own data does not give: {k['disagreed']}",
         "",
         "== the pages behind the offers (one address counted once a run)",
         f"  never asked for: {of['never_opened']}; refused rather than read: {of[NOT_OPENED]}; "

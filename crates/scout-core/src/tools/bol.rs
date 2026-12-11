@@ -199,6 +199,9 @@ impl BolClient {
 /// model never sees a tool that cannot work.
 pub struct BolSearchTool {
     pub client: BolClient,
+    /// The request's memory of pages read, where it has one: a product
+    /// this search returns is bol's own word for it.
+    pub pages: Option<std::sync::Arc<super::delivery::ShopPages>>,
 }
 
 impl rig::tool::Tool for BolSearchTool {
@@ -227,7 +230,13 @@ impl rig::tool::Tool for BolSearchTool {
     }
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
-        self.client.search(&args.query, 8).await
+        let items = self.client.search(&args.query, 8).await?;
+        if let Some(pages) = &self.pages {
+            for item in &items {
+                pages.note_listing(&item.url, item.price.as_deref());
+            }
+        }
+        Ok(items)
     }
 }
 
@@ -298,6 +307,37 @@ mod tests {
             }]
         );
         assert_eq!(c.search("wasmiddel", 5).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_products_a_search_returns_are_noted_as_read_for_the_request() {
+        use crate::tools::delivery::{page_key, ShopPages};
+        let server = MockServer::start().await;
+        mount_token(&server, 1).await;
+        Mock::given(method("GET"))
+            .and(path("/marketing/catalog/v1/products/search"))
+            .and(query_param("search-term", "widget"))
+            .and(query_param("country-code", "NL"))
+            .and(query_param("include-offer", "true"))
+            .and(header("Authorization", "Bearer tok"))
+            .and(header("Accept-Language", "nl"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+                {"ean": "8001841234567", "title": "Ariel Professional 5 L",
+                 "url": "https://www.bol.com/nl/nl/p/ariel/9300000123456789/",
+                 "offer": {"price": 23.95,
+                           "deliveryDescription": "Voor 23:59 besteld, morgen in huis"}},
+                {"title": "no url", "offer": {"price": 1.0}}
+            ]})))
+            .mount(&server)
+            .await;
+        let pages = std::sync::Arc::new(ShopPages::default());
+        let tool = BolSearchTool { client: client(&server), pages: Some(pages.clone()) };
+
+        let items = rig::tool::Tool::call(&tool, crate::tools::kagi::SearchArgs { query: "widget".into(), also_queries: Vec::new() }).await.unwrap();
+
+        let first = &items[0];
+        let key = page_key(&reqwest::Url::parse(&first.url).unwrap());
+        assert_eq!(pages.page_read(&key), Some(first.price.clone()));
     }
 
     #[tokio::test]

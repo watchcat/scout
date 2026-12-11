@@ -541,8 +541,8 @@ mod tests {
         let src = include_str!("../agent.rs");
         let src = &src[..src.find("#[cfg(test)]").expect("the tests must come last")];
         let build = &src[src.find("pub fn build_agent").expect("the agent build must exist")..];
-        assert!(build.contains("let shops_for_watches = shops.clone();"), "the watch tool needs the request's memo");
-        assert!(build.contains("shops_for_watches.clone(),"), "and has to be handed it");
+        assert!(build.contains("let pages = shops.clone();"), "the watch tool needs the request's memo");
+        assert!(build.contains("                pages.clone(),\n"), "and has to be handed it");
     }
 
     #[test]

@@ -818,9 +818,10 @@ pub fn build_agent(
         delivery_country(facts),
         between_people.clone(),
     ));
-    // The same memo for `watch_price`, which reads a page too: a shop that
+    // The same memo for the tools that read a page or a listing themselves:
+    // `watch_price`, the marketplace searches and the shop desk. A shop that
     // refused `fetch_page` in this request is not asked again for a watch.
-    let shops_for_watches = shops.clone();
+    let pages = shops.clone();
     // Where the routes file asks for it, the chooser is put the pages in
     // doubt that fetch_page reads, in shadow: see `Gateway::page_judge`.
     let judge = d.gateway.page_judge(crate::llm::Ctx::of_run(d.metrics, account_id, &observer)).map(|judge| {
@@ -842,6 +843,7 @@ pub fn build_agent(
             marktplaats: d.marktplaats.clone(),
             sites: between_people,
             budget,
+            pages: Some(pages.clone()),
         })
         .tool(ComparePricesTool { delivery: Some(delivery) })
         .tool(RecordPurchaseTool { store: d.store.clone(), account_id })
@@ -880,14 +882,14 @@ pub fn build_agent(
                 reply_to.clone(),
                 d.web.clone(),
                 d.renderer.clone(),
-                shops_for_watches.clone(),
+                pages.clone(),
                 d.metrics,
             ))
             .tool(ListWatchesTool { store: d.store.clone(), account_id })
             .tool(StopWatchTool { store: d.store.clone(), account_id, metrics: d.metrics });
     }
     if let Some(bol) = &d.bol {
-        builder = builder.tool(crate::tools::bol::BolSearchTool { client: bol.clone() });
+        builder = builder.tool(crate::tools::bol::BolSearchTool { client: bol.clone(), pages: Some(pages.clone()) });
     }
     // The flight desk, offered whenever at least one provider can answer
     // a flight question. Every flight-shaped tool lives inside it; the

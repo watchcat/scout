@@ -75,6 +75,10 @@ pub struct SecondhandSearchTool {
     /// Shared with kagi_search. Sites served by the eBay/Marktplaats APIs
     /// cost nothing here; the rest are one billed query each.
     pub budget: std::sync::Arc<crate::tools::budget::SearchBudget>,
+    /// The request's memory of pages read, where it has one. A listing
+    /// from eBay's or Marktplaats' own search is noted in it; a hit of
+    /// the web search for another marketplace is not, being a snippet.
+    pub pages: Option<std::sync::Arc<super::delivery::ShopPages>>,
 }
 
 impl Tool for SecondhandSearchTool {
@@ -109,6 +113,7 @@ impl Tool for SecondhandSearchTool {
             let ebay = self.ebay.clone();
             let marktplaats = self.marktplaats.clone();
             let budget = self.budget.clone();
+            let pages = self.pages.clone();
             let site = site.clone();
             let raw_query = args.query.clone();
             let query = format!("site:{site} {}", args.query);
@@ -117,7 +122,13 @@ impl Tool for SecondhandSearchTool {
                 // with prices; results link straight to link.marktplaats.nl.
                 if site.split('.').next() == Some("marktplaats") {
                     return match marktplaats.search(&raw_query, 5).await {
-                        Ok(items) => PlatformResults {
+                        Ok(items) => {
+                            if let Some(pages) = &pages {
+                                for item in &items {
+                                    pages.note_listing(&item.url, item.price.as_deref());
+                                }
+                            }
+                            PlatformResults {
                             platform: site,
                             results: items
                                 .into_iter()
@@ -139,6 +150,7 @@ impl Tool for SecondhandSearchTool {
                                 .collect(),
                             dead_links_removed: 0,
                             error: None,
+                            }
                         },
                         Err(e) => PlatformResults {
                             platform: site,
@@ -152,7 +164,13 @@ impl Tool for SecondhandSearchTool {
                 // probing needed (their site 403s plain HTTP clients anyway).
                 if let Some(ebay) = ebay.filter(|_| site == "ebay" || site.split('.').next() == Some("ebay")) {
                     return match ebay.search(&raw_query, 5).await {
-                        Ok(items) => PlatformResults {
+                        Ok(items) => {
+                            if let Some(pages) = &pages {
+                                for item in &items {
+                                    pages.note_listing(&item.url, item.price.as_deref());
+                                }
+                            }
+                            PlatformResults {
                             platform: site,
                             results: items
                                 .into_iter()
@@ -179,6 +197,7 @@ impl Tool for SecondhandSearchTool {
                                 .collect(),
                             dead_links_removed: 0,
                             error: None,
+                            }
                         },
                         Err(e) => PlatformResults {
                             platform: site,
@@ -312,6 +331,7 @@ mod tests {
             ebay: None,
             marktplaats: MarktplaatsClient::new(reqwest::Client::new(), server.uri()),
             budget: Default::default(),
+            pages: None,
             sites: sites.iter().map(|s| s.to_string()).collect(),
         }
     }
@@ -521,5 +541,28 @@ mod tests {
         assert_eq!(out[0].results.len(), 1);
         assert_eq!(out[0].results[0].url, "https://link.marktplaats.nl/m111");
         assert_eq!(out[0].results[0].snippet, "15.00 EUR · Delft · live Marktplaats listing");
+    }
+
+    #[tokio::test]
+    async fn a_listing_from_a_marketplaces_own_search_is_noted_as_read_for_the_request() {
+        use crate::tools::delivery::{page_key, ShopPages};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/lrp/api/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "listings": [{"itemId": "m111", "title": "Hub",
+                              "priceInfo": {"priceCents": 1500, "priceType": "FIXED"},
+                              "location": {"cityName": "Delft"}}]
+            })))
+            .mount(&server)
+            .await;
+        let pages = std::sync::Arc::new(ShopPages::default());
+        let mut tool = tool(&server, &["marktplaats.nl"]);
+        tool.pages = Some(pages.clone());
+
+        tool.call(SearchArgs { query: "hub".into(), also_queries: Vec::new() }).await.unwrap();
+
+        let key = page_key(&reqwest::Url::parse("https://link.marktplaats.nl/m111").unwrap());
+        assert_eq!(pages.page_read(&key), Some(Some("15.00 EUR".to_string())));
     }
 }

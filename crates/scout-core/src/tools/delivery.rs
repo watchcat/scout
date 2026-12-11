@@ -688,6 +688,24 @@ impl ShopPages {
         }
     }
 
+    /// A listing a tool brought with its facts from the shop's own data:
+    /// bol's catalogue, eBay's and Marktplaats' searches, a page the shop
+    /// desk read in a browser. As good as the page read. `price` is kept
+    /// where it is one amount and a currency, "23.95 EUR", and nothing
+    /// else: "35.00 EUR (bidding from)" is a listing read and no amount to
+    /// hold an offer to.
+    pub fn note_listing(&self, address: &str, price: Option<&str>) {
+        let Ok(url) = Url::parse(address.trim()) else { return };
+        let price = price.map(str::trim).filter(|price| {
+            let mut parts = price.split(' ');
+            matches!(
+                (parts.next(), parts.next(), parts.next()),
+                (Some(amount), Some(currency), None) if amount.parse::<f64>().is_ok() && currency.len() == 3
+            )
+        });
+        self.note_read(page_key(&url), price.map(str::to_string));
+    }
+
     /// Whether the page at `key` was read in this request, and with what
     /// price of its own: `None` is not read, `Some(None)` read and its
     /// data gave no price.
@@ -1825,6 +1843,24 @@ mod tests {
         let mut lower = by_order_value(&[(0.0, 5.49)]);
         lower.currency = Some("eur".to_string());
         assert_eq!(refused(lower), (costs(&[(0.0, 5.49)]), None));
+    }
+
+    #[test]
+    fn a_listing_a_tool_brought_is_a_page_read_with_its_price_when_it_is_one_amount() {
+        let pages = ShopPages::default();
+        pages.note_listing("https://www.bol.com/nl/nl/p/widget/9300/", Some("23.95 EUR"));
+        pages.note_listing("https://link.marktplaats.nl/m111", Some("35.00 EUR (bidding from)"));
+        pages.note_listing("https://link.marktplaats.nl/m222", Some("price negotiable"));
+        pages.note_listing("https://www.ebay.nl/itm/1", None);
+        pages.note_listing("not an address", Some("1.00 EUR"));
+
+        let read = |address: &str| pages.page_read(&page_key(&Url::parse(address).unwrap()));
+        assert_eq!(read("https://bol.com/nl/nl/p/widget/9300"), Some(Some("23.95 EUR".to_string())));
+        // A price with words in it is a listing read, and no amount to hold an offer to.
+        assert_eq!(read("https://link.marktplaats.nl/m111"), Some(None));
+        assert_eq!(read("https://link.marktplaats.nl/m222"), Some(None));
+        assert_eq!(read("https://www.ebay.nl/itm/1"), Some(None));
+        assert_eq!(read("https://www.ebay.nl/itm/2"), None);
     }
 }
 

@@ -77,7 +77,8 @@ pub struct Comparison {
     /// Lowest price per unit anywhere in the set.
     pub best_per_unit: Row,
     /// Percent saved per unit by taking `best_per_unit` over `best_single`;
-    /// 0 when they are the same offer.
+    /// 0 when they are the same offer, and when one price has delivery
+    /// in it and the other has not (the notes then say so).
     pub saving_vs_single_pct: i64,
     /// True when buying the bigger pack genuinely costs less per unit.
     pub bulk_advantage: bool,
@@ -313,7 +314,11 @@ pub fn compare_with(args: &CompareArgs, looked: &Looked) -> Result<Comparison, P
 
     let bulk_advantage =
         best_per_unit.idx != best_single.idx && best_per_unit.per_unit < best_single.per_unit;
-    let saving_vs_single_pct = if bulk_advantage && best_single.per_unit > 0.0 {
+    // A price with delivery in it and one without are two kinds of
+    // figure: the difference between them is not a saving anyone can be
+    // promised, since the missing delivery cost is in it.
+    let mixed = bulk_advantage && best_per_unit.row.shipping_known != best_single.row.shipping_known;
+    let saving_vs_single_pct = if bulk_advantage && !mixed && best_single.per_unit > 0.0 {
         ((best_single.per_unit - best_per_unit.per_unit) / best_single.per_unit * 100.0).round()
             as i64
     } else {
@@ -363,6 +368,21 @@ pub fn compare_with(args: &CompareArgs, looked: &Looked) -> Result<Comparison, P
             ));
             break;
         }
+    }
+    if mixed {
+        let (without, with) = if best_per_unit.shipping_known {
+            (&best_single, &best_per_unit)
+        } else {
+            (&best_per_unit, &best_single)
+        };
+        notes.push(format!(
+            "{:?} excludes delivery and {:?} includes it, so no percentage saving is given between \
+             them: state none and work none out — give both prices per {}, and say which one is \
+             before delivery",
+            without.title,
+            with.title,
+            args.unit_name.trim()
+        ));
     }
     if !bulk_advantage {
         // best_single is the cheapest of the smallest pack size available,
@@ -673,6 +693,38 @@ mod tests {
         .unwrap();
         assert_eq!(sub.rows.iter().find(|r| r.title == "just under").unwrap().per_unit, 0.099);
         assert_eq!(sub.rows.iter().find(|r| r.title == "tiny").unwrap().per_unit, 0.003);
+    }
+
+    #[test]
+    fn a_delivered_price_and_an_item_only_one_are_not_put_to_a_percentage() {
+        // Reported 2026-12-11: a 3-pack at 54.30 delivered beside a 5-pack
+        // at 27.00 with no delivery known was "70% less per candle". One
+        // figure has delivery in it and the other has not.
+        let out = compare(&args_in(
+            "candle",
+            vec![offer("three, delivered", 54.30, 3, Some(0.0)), offer("five, item-only", 27.00, 5, None)],
+        ))
+        .unwrap();
+
+        assert_eq!((out.best_single.title.as_str(), out.best_per_unit.title.as_str()), ("three, delivered", "five, item-only"));
+        assert!(out.bulk_advantage, "it is still the lower figure per unit, and still shown");
+        assert_eq!(out.saving_vs_single_pct, 0, "no percentage between two different kinds of price");
+        let note = out.notes.iter().find(|n| n.contains("percentage")).unwrap_or_else(|| panic!("got: {:?}", out.notes));
+        assert!(note.contains("five, item-only") && note.contains("excludes delivery"), "got: {note}");
+
+        // The other way about is no more comparable.
+        let other = compare(&args_in(
+            "candle",
+            vec![offer("three, item-only", 54.30, 3, None), offer("five, delivered", 27.00, 5, Some(4.0))],
+        ))
+        .unwrap();
+        assert_eq!(other.saving_vs_single_pct, 0);
+        assert!(other.notes.iter().any(|n| n.contains("percentage") && n.contains("three, item-only")), "got: {:?}", other.notes);
+
+        // Two of a kind are compared as before, and nothing is said.
+        let alike = compare(&args_in("candle", vec![offer("three", 54.30, 3, None), offer("five", 27.00, 5, None)])).unwrap();
+        assert_eq!(alike.saving_vs_single_pct, 70);
+        assert!(!alike.notes.iter().any(|n| n.contains("percentage")), "got: {:?}", alike.notes);
     }
 
     #[test]

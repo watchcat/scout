@@ -66,6 +66,14 @@ pub struct Row {
     pub free_from: Option<f64>,
     pub condition: Option<String>,
     pub note: Option<String>,
+    /// Whether `fetch_page` read this offer's address in this request. An
+    /// offer whose page was not read has whatever price the search result
+    /// or another page gave for it.
+    pub page_read: bool,
+    /// With `page_read`: the price the page's own data gives for the
+    /// product at that address, where it gives one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_price: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -246,6 +254,9 @@ pub fn compare_with(args: &CompareArgs, looked: &Looked) -> Result<Comparison, P
         .enumerate()
         .map(|(idx, o)| {
             let host = shop_of(o);
+            let read = Url::parse(o.url.trim())
+                .ok()
+                .and_then(|at| looked.pages.get(&super::delivery::page_key(&at)).cloned());
             let from_page = match o.shipping {
                 Some(_) => None,
                 None => from_delivery_page(o, host.as_ref(), &currency, looked),
@@ -288,6 +299,8 @@ pub fn compare_with(args: &CompareArgs, looked: &Looked) -> Result<Comparison, P
                     delivery_page,
                     condition: o.condition.clone(),
                     note: o.note.clone(),
+                    page_read: read.is_some(),
+                    page_price: read.flatten(),
                 },
             }
         })
@@ -354,6 +367,21 @@ pub fn compare_with(args: &CompareArgs, looked: &Looked) -> Result<Comparison, P
         ));
     }
     notes.extend(delivery_notes);
+    // The page's own data is the nearest thing to the shop's word for the
+    // product at that address. An offer that says otherwise may be another
+    // pack, another seller or a price since changed.
+    for row in &rows {
+        let Some(page) = row.page_price.as_deref() else { continue };
+        let Some((amount, theirs)) = page.split_once(' ') else { continue };
+        let Ok(amount) = amount.parse::<f64>() else { continue };
+        if theirs == currency && (amount - row.price).abs() > 0.005 {
+            notes.push(format!(
+                "{:?} was offered at {} {currency}, and the page's own data gives {page} for the product at \
+                 that address — check the price and the pack size against the page before presenting it",
+                row.title, row.price
+            ));
+        }
+    }
     // The same page cannot be two different packs at two different prices;
     // one of them was pasted from another listing.
     for (i, row) in rows.iter().enumerate() {
@@ -510,7 +538,11 @@ impl Tool for ComparePricesTool {
          delivery page: its row is marked shipping_source: delivery_page, \
          and the notes say how to word it. On a later call do not send \
          that cost back as the offer's shipping: send only what the \
-         listing itself states."
+         listing itself states. Each row says page_read: whether \
+         fetch_page read that offer's address in this request. Of an \
+         offer whose page was not read and whose price came from a \
+         search result, not from ask_shops or a marketplace's own \
+         listing, say that its price was not checked on the page."
             .to_string()
     }
 
@@ -558,7 +590,9 @@ impl Tool for ComparePricesTool {
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
         validate(&args)?;
         let Some(desk) = &self.delivery else { return compare(&args) };
-        let looked = desk.terms_for(&unstated_cheapest_first(&args)).await;
+        let mut looked = desk.terms_for(&unstated_cheapest_first(&args)).await;
+        let addresses: Vec<Url> = args.offers.iter().filter_map(|o| Url::parse(o.url.trim()).ok()).collect();
+        looked.pages = desk.pages_read(&addresses);
         let comparison = compare_with(&args, &looked)?;
         for source in ["offer", "delivery_page", "unknown"] {
             desk.count_compared(source, comparison.rows.iter().filter(|r| r.shipping_source == source).count());
@@ -966,6 +1000,7 @@ mod tests {
             by_host: [("shop.example".to_string(), Kept { terms, source_url: Some(DELIVERY_PAGE.to_string()) })].into(),
             not_looked_up: Vec::new(),
             country: delivery::country("NL"),
+            pages: HashMap::new(),
         }
     }
 
@@ -1020,6 +1055,52 @@ mod tests {
         let out = compare_with(&args(vec![offer("small", 8.0, 1, None)]), &looked(from_ten)).unwrap();
         assert_eq!((out.rows[0].shipping, out.rows[0].shipping_source, out.rows[0].landed), (None, "unknown", 8.0));
         assert!(out.notes.iter().any(|n| n.contains("no offer states shipping")), "got: {:?}", out.notes);
+    }
+
+    #[test]
+    fn each_offer_says_whether_its_page_was_read_and_a_price_the_page_does_not_give_is_named() {
+        // Reported 2026-12-11: a price off a search result, its page never
+        // opened, was the "Best per unit" pick. Nothing is ranked
+        // differently for it yet; the row says which it is.
+        let offers = || vec![offer("read", 12.0, 1, None), offer("read-other-price", 27.0, 5, None), offer("unread", 9.0, 1, None)];
+        let pages = Looked {
+            pages: [
+                (delivery::page_key(&Url::parse("https://shop.example/read").unwrap()), Some("12.00 EUR".to_string())),
+                (delivery::page_key(&Url::parse("https://www.shop.example/read-other-price/").unwrap()), Some("31.99 EUR".to_string())),
+            ]
+            .into(),
+            ..Looked::default()
+        };
+        let out = compare_with(&args(offers()), &pages).unwrap();
+        let row = |title: &str| out.rows.iter().find(|r| r.title == title).unwrap();
+
+        assert_eq!((row("read").page_read, row("read").page_price.as_deref()), (true, Some("12.00 EUR")));
+        assert_eq!((row("unread").page_read, row("unread").page_price.as_deref()), (false, None));
+        // Read at the same address but for `www.` and a closing slash.
+        assert!(row("read-other-price").page_read);
+        let note = out.notes.iter().find(|n| n.contains("31.99 EUR")).unwrap_or_else(|| panic!("got: {:?}", out.notes));
+        assert!(note.contains("read-other-price") && note.contains("27"), "got: {note}");
+        assert!(!out.notes.iter().any(|n| n.contains("12.00 EUR")), "a price the page agrees with is not spoken of: {:?}", out.notes);
+
+        // The ranking is what it was without any of this.
+        let plain = compare(&args(offers())).unwrap();
+        assert_eq!(out.rows.iter().map(|r| &r.title).collect::<Vec<_>>(), plain.rows.iter().map(|r| &r.title).collect::<Vec<_>>());
+        assert_eq!((&out.best_single.title, &out.best_per_unit.title), (&plain.best_single.title, &plain.best_per_unit.title));
+        assert!(plain.rows.iter().all(|r| !r.page_read));
+
+        // A page read with no price of its own in its data says nothing
+        // against the offer, and one in another currency is not compared.
+        let silent = Looked {
+            pages: [
+                (delivery::page_key(&Url::parse("https://shop.example/read").unwrap()), None),
+                (delivery::page_key(&Url::parse("https://shop.example/unread").unwrap()), Some("11.00 USD".to_string())),
+            ]
+            .into(),
+            ..Looked::default()
+        };
+        let out = compare_with(&args(offers()), &silent).unwrap();
+        assert!(out.rows.iter().find(|r| r.title == "read").unwrap().page_read);
+        assert!(!out.notes.iter().any(|n| n.contains("page's own data")), "got: {:?}", out.notes);
     }
 
     #[test]
@@ -1148,6 +1229,7 @@ mod tests {
             by_host: [("shop.example".to_string(), Kept { terms, source_url: Some(page.to_string()) })].into(),
             not_looked_up: Vec::new(),
             country: delivery::country("NL"),
+            pages: HashMap::new(),
         };
         let compared = |terms: Terms, page: &str| compare_with(&args(vec![offer("at-the-shop", 10.0, 1, None)]), &with_page(terms, page)).unwrap();
         let at_the_cap = format!("https://shop.example/{}", "x".repeat(MAX_PAGE_ADDRESS_CHARS - "https://shop.example/".len()));
@@ -1182,6 +1264,7 @@ mod tests {
             by_host: HashMap::new(),
             not_looked_up: vec!["fifth.example".to_string(), "sixth.example".to_string()],
             country: delivery::country("NL"),
+            pages: HashMap::new(),
         };
         let out = compare_with(&args(vec![offer("a", 10.0, 1, None)]), &asked).unwrap();
         assert!(

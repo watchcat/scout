@@ -637,6 +637,23 @@ pub struct ShopPages {
 struct Known {
     links: HashMap<String, Vec<String>>,
     closed: HashSet<String>,
+    /// Pages `fetch_page` read, by `page_key`, each with the price its
+    /// own data gave for the product at that address, where it gave one.
+    read: HashMap<String, Option<String>>,
+}
+
+/// A page's address as the request's memory keys the pages it read: the
+/// host as `fetch::host_key` writes it, the path without a closing slash,
+/// and the query, which at some shops is what says which product. An
+/// offer's address is matched to a page read by this and nothing looser:
+/// two addresses of one product are two pages until one of them is read.
+pub fn page_key(url: &Url) -> String {
+    let host = fetch::host_key(url).unwrap_or_default();
+    let path = url.path().trim_end_matches('/');
+    match url.query() {
+        Some(query) => format!("{host}{path}?{query}"),
+        None => format!("{host}{path}"),
+    }
 }
 
 impl ShopPages {
@@ -658,6 +675,24 @@ impl ShopPages {
     /// `host` told this request's reader no, with nobody left to ask.
     pub fn note_closed(&self, host: &str) {
         self.known().closed.insert(host.to_string());
+    }
+
+    /// The page at `key` (a `page_key`) was read, and `price` is what its
+    /// own data gave for the product there, "13.80 EUR", where it gave
+    /// any. A price once known is not forgotten for a later read without.
+    pub fn note_read(&self, key: String, price: Option<String>) {
+        let mut known = self.known();
+        let kept = known.read.entry(key).or_insert(None);
+        if price.is_some() {
+            *kept = price;
+        }
+    }
+
+    /// Whether the page at `key` was read in this request, and with what
+    /// price of its own: `None` is not read, `Some(None)` read and its
+    /// data gave no price.
+    pub fn page_read(&self, key: &str) -> Option<Option<String>> {
+        self.known().read.get(key).cloned()
     }
 
     /// Where a page of `host` read in this request links its delivery
@@ -784,6 +819,10 @@ pub struct Looked {
     /// Delivery to where. Nothing when the profile names no country, and
     /// then nothing was looked up at all.
     pub country: Option<&'static Country>,
+    /// The offers' pages that `fetch_page` read in this request, by
+    /// `page_key`, each with the price its own data gave where it gave
+    /// one. An address that is not here was not read.
+    pub pages: HashMap<String, Option<String>>,
 }
 
 /// How a shop's page is asked for.
@@ -1027,6 +1066,16 @@ impl DeliveryDesk {
     /// read now, all at once and under one deadline, and a shop that is
     /// not read by then is remembered as one that could not be. Without a
     /// delivery country nothing is looked up or read at all.
+    /// Which of `offers` are addresses `fetch_page` read in this request,
+    /// by `page_key`, each with the price the page's own data gave.
+    pub fn pages_read(&self, offers: &[Url]) -> HashMap<String, Option<String>> {
+        offers
+            .iter()
+            .map(page_key)
+            .filter_map(|key| self.shops.page_read(&key).map(|price| (key, price)))
+            .collect()
+    }
+
     pub async fn terms_for(&self, wanted: &[Url]) -> Looked {
         let Some(country) = self.country else {
             // Counted, once a comparison that had something to ask: a desk

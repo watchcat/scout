@@ -980,6 +980,14 @@ impl FetchPageTool {
             }
             self.hosts.lock().unwrap().served.insert(host);
         }
+        if let Some(shops) = &self.shops {
+            // By the address asked for and the one that answered: an
+            // offer may carry either.
+            let price = page.product.as_ref().and_then(|p| p.price.clone());
+            for at in Url::parse(&key).ok().iter().chain([from]) {
+                shops.note_read(super::delivery::page_key(at), price.clone());
+            }
+        }
         self.seen.lock().unwrap().insert(key, page.clone());
         page
     }
@@ -1495,6 +1503,37 @@ mod tests {
         assert_eq!(page.delivery_links, vec!["https://shop.example/service/delivery/".to_string()]);
         let plain = extract_page(&unpriced_page(""), &at);
         assert_eq!((&page.links, &page.delivery_links), (&plain.links, &plain.delivery_links));
+    }
+
+    #[tokio::test]
+    async fn a_page_read_is_noted_by_its_address_with_the_price_its_own_data_gives() {
+        use crate::tools::delivery::{page_key, ShopPages};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/p/priced"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<html><head><script type="application/ld+json">{"@type":"Product","name":"Widget",
+                   "offers":{"@type":"Offer","price":"13.80","priceCurrency":"EUR"}}</script></head>
+                   <body><h1>Widget</h1><p>A widget, in a box, for a price.</p></body></html>"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/p/plain"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html><body><h1>Other widget</h1><p>No data here.</p></body></html>"))
+            .mount(&server)
+            .await;
+        let shops = std::sync::Arc::new(ShopPages::default());
+        let tool = tool_with(&server, None).noting(shops.clone());
+        let key = |p: &str| page_key(&Url::parse(&format!("{}{p}", server.uri())).unwrap());
+        assert_eq!(shops.page_read(&key("/p/priced")), None, "not read yet");
+
+        tool.call(FetchArgs { url: format!("{}/p/priced", server.uri()) }).await.unwrap();
+        tool.call(FetchArgs { url: format!("{}/p/plain", server.uri()) }).await.unwrap();
+
+        assert_eq!(shops.page_read(&key("/p/priced")), Some(Some("13.80 EUR".to_string())));
+        assert_eq!(shops.page_read(&key("/p/plain/")), Some(None), "read, and its data gave no price; a closing slash is no other page");
+        assert_eq!(shops.page_read(&key("/p/never")), None);
     }
 
     #[tokio::test]

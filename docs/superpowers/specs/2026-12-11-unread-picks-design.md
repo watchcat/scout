@@ -89,7 +89,7 @@ so a week of it says how often before this is built.
 | where | change |
 |---|---|
 | `tools/prices.rs` | The send-back in `ComparePricesTool::call`, after ranking; the note for an unread pick that stays; tests |
-| `tools/delivery.rs` | `ShopPages` remembers that a comparison was sent back, and how many page opens are left |
+| `tools/delivery.rs` | `ShopPages::note_listing`; `Looked::reads_known`; with the send-back, that a comparison was sent back and that `fetch_page` has opened its last page |
 | `tools/fetch.rs` | Tells the memory its opens as it spends them |
 | `tools/bol.rs`, `tools/secondhand.rs`, `shops.rs` | Each notes the addresses it returns as read, with their prices |
 | `agent.rs` | The product rule says what to do with the error, and to mark an unread runner-up |
@@ -113,6 +113,9 @@ No schema change and no new configuration.
 0. Read a week of traces after step 1: how often a pick is unread, and
    how often the step 1 note fires. If a pick is unread in fewer than
    one comparison in ten, build only the note and not the send-back.
+   Step 0's count is Task 1 of
+   `docs/superpowers/plans/2026-12-11-unread-picks.md`:
+   `scripts/unread-pages.py`, "a pick whose page was not read".
 1. The marketplace tools and `ask_shops` note what they read.
 2. The note for an unread pick, with no send-back.
 3. The send-back, once a request.

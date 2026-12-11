@@ -898,7 +898,7 @@ pub fn build_agent(
     // a price a page shows only after a choice. Before the flight desk
     // only because that one takes the observer whole.
     if let Some(sessions) = shop_sessions {
-        builder = builder.tool(crate::shops::ask_shops(d, sessions, account_id, facts, observer.clone()));
+        builder = builder.tool(crate::shops::ask_shops(d, sessions, account_id, facts, observer.clone(), pages.clone()));
     }
     if d.duffel.is_some() || d.ignav.is_some() {
         builder = builder.tool(crate::flights::ask_flights(d, run, facts, flights, observer));

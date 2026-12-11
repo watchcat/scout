@@ -742,6 +742,10 @@ pub struct ShopDesk<M: rig::completion::CompletionModel, P: Pod> {
     /// the parent is given, and three pages at 83,000 tokens each is not a
     /// rule to leave to a sentence.
     pub asked: std::sync::atomic::AtomicBool,
+    /// The request's memory of pages read, where it has one: an offer a
+    /// page of the session bore out is noted in it, so that the
+    /// comparison knows its price was read at the shop.
+    pub pages: Option<Arc<crate::tools::delivery::ShopPages>>,
 }
 
 /// The address of a page the desk is asked to read, or why it is not one.
@@ -813,6 +817,14 @@ where
         let (finding, outcome) = match (offer, &first.ended) {
             (Some(offer), _) => {
                 let outcome = if offer.verified { Outcome::Offer } else { Outcome::Unverified };
+                if let (true, Some(pages)) = (offer.verified, &self.pages) {
+                    // By the address the offer goes on under, and the one
+                    // that was asked for: the parent may carry either.
+                    let price = format!("{:.2} {}", offer.price, offer.currency);
+                    for address in [offer.url.as_str(), url.as_str()] {
+                        pages.note_listing(address, Some(&price));
+                    }
+                }
                 let output = serde_json::json!({ "status": outcome.as_str(), "offer": offer });
                 (Finding { tool: "report_offer".to_string(), args: args.clone(), output, failed: false }, outcome)
             }
@@ -970,6 +982,7 @@ pub fn ask_shops(
     account_id: i64,
     facts: &[(String, String)],
     observer: Arc<crate::observer::Observer>,
+    pages: Arc<crate::tools::delivery::ShopPages>,
 ) -> ShopDesk<crate::llm::GatewayModel, Sessions> {
     let (gateway, metrics, for_model) = (d.gateway.clone(), d.metrics, observer.clone());
     ShopDesk {
@@ -983,6 +996,7 @@ pub fn ask_shops(
         country: crate::agent::delivery_country(facts),
         budget: SPECIALIST_BUDGET,
         asked: Default::default(),
+        pages: Some(pages),
     }
 }
 
@@ -1077,6 +1091,7 @@ mod tests {
             country: crate::tools::delivery::country("NL"),
             budget: SPECIALIST_BUDGET,
             asked: Default::default(),
+            pages: None,
         };
         (desk, model, observer)
     }
@@ -1307,6 +1322,38 @@ mod tests {
         // The page as it opened is in the first prompt, with the brief.
         let first = format!("{:?}", model.requests()[0]);
         assert!(first.contains("The widget, size XL.") && first.contains("M € 12,99"), "{first}");
+    }
+
+    #[tokio::test]
+    async fn an_offer_a_page_bore_out_is_noted_as_read_for_the_request_and_no_other() {
+        use crate::tools::delivery::{page_key, ShopPages};
+        let read = |pages: &ShopPages| pages.page_read(&page_key(&url::Url::parse(WIDGET).unwrap()));
+
+        let pod = Scripted::opening(Ok(step(WIDGET, "Widget\nMaat [3]\nM € 12,99"))).then(Ok(step(WIDGET, "Widget\nMaat [3]\nXL € 14,49")));
+        let (mut first, _model, _observer) = desk(
+            pod,
+            vec![
+                call("t1", "page_select", json!({"n": 3, "option": "XL"})),
+                call("t2", "report_offer", json!({"title": "Widget", "variant": "XL", "price": 14.49, "currency": "EUR"})),
+                says("Done."),
+            ],
+        );
+        let pages = Arc::new(ShopPages::default());
+        first.pages = Some(pages.clone());
+        ask(&first, &[WIDGET]).await.unwrap();
+        assert_eq!(read(&pages), Some(Some("14.49 EUR".to_string())));
+
+        // A price no page of the session wrote is not a page read.
+        let pod = Scripted::opening(Ok(step(WIDGET, "Widget\nMaat [3]\nM € 12,99")));
+        let (mut second, _model, _observer) = desk(
+            pod,
+            vec![call("t1", "report_offer", json!({"title": "Widget", "price": 9.99, "currency": "EUR"})), says("Done.")],
+        );
+        let pages = Arc::new(ShopPages::default());
+        second.pages = Some(pages.clone());
+        let report = ask(&second, &[WIDGET]).await.unwrap();
+        assert_eq!(report.findings[0].output["status"], "unverified");
+        assert_eq!(read(&pages), None);
     }
 
     #[tokio::test]

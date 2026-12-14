@@ -35,82 +35,55 @@ pub fn render(admission: &Admission, visitor: Visitor) -> String {
     TEMPLATE.replace(TOKEN, &status_strip(admission, visitor))
 }
 
+fn access_link(href: &str, label: &str, secondary: bool, icon: &str) -> String {
+    let href = crate::pages::escape(href);
+    let class = if secondary { "btn ghost" } else { "btn" };
+    format!(r##"<a class="{class}" href="{href}">{label} <svg class="icon" aria-hidden="true"><use href="#{icon}"/></svg></a>"##)
+}
+
 fn status_strip(admission: &Admission, visitor: Visitor) -> String {
-    // Admission is about getting in, and this visitor is already through.
-    // Showing them "Invites open" would be telling them about a queue they
-    // have left.
-    if let Visitor::SignedIn = visitor {
-        return r#"<div class="gate">
-    <p>You're signed in.</p>
-    <a class="btn" href="/chat">Open Scout</a>
-  </div>"#
-            .to_string();
+    if visitor == Visitor::SignedIn {
+        // A session is not necessarily a seat. Chat sends a queued account
+        // to the account page, so do not claim the visitor has been admitted.
+        return format!(r#"<div class="gate"><div class="gate-actions">{}</div></div>"#,
+            access_link("/chat", "Open Scout", false, "i-arrow"));
     }
 
-    // Appended after whichever strip follows rather than written into each
-    // of them, so the three branches keep saying only what they are about,
-    // and outside the `.gate` box because that box is a flex row and a
-    // fourth item in it would land beside the button.
-    let door = match visitor {
-        Visitor::SignedIn | Visitor::NoAuth => "",
-        Visitor::SignedOut => {
-            r#"
-  <p class="caption"><a href="/sign-in">Already have an account? Sign in</a></p>"#
+    let has_browser = visitor == Visitor::SignedOut;
+    let (actions, state, label, note) = match admission {
+        Admission::Open { join_url } => {
+            // Use the round's actual link. When getMe failed at startup,
+            // the browser still works but there is no Telegram door to show.
+            let mut actions = if has_browser {
+                access_link("/sign-in", "Get early access", false, "i-arrow")
+            } else {
+                String::new()
+            };
+            if let Some(url) = join_url {
+                actions.push_str(&access_link(url, "Try on Telegram", has_browser, "i-telegram"));
+            }
+            let note = if actions.is_empty() {
+                "Sign-up is unavailable here right now."
+            } else {
+                "Scout opens access in rounds."
+            };
+            (actions, "open", "Invites open", note)
+        }
+        Admission::Full => {
+            // Sign-in is not a new-round notification or an email waitlist.
+            let actions = if has_browser {
+                access_link("/sign-in", "Sign in", true, "i-arrow")
+            } else {
+                String::new()
+            };
+            (actions, "full", "Currently full", "Check back for the next invite round.")
         }
     };
-    let strip = match admission {
-        // The join URL needs no escaping: it is the bot's own address from
-        // `getMe` plus a round code, and `check_round_name` in
-        // `scout-core/src/invites.rs` allows only ASCII letters, digits, `-`
-        // and `_`, at most 64 of them. None of those characters can close an
-        // attribute or open a tag. If that charset ever widens, this is the
-        // line that has to change.
-        Admission::Open { join_url: Some(url) } => {
-            let browser = match visitor {
-                Visitor::NoAuth => "",
-                _ => {
-                    r#"<a class="btn" href="/sign-in">Start in your browser</a>
-    "#
-                }
-            };
-            format!(
-                r#"<div class="gate">
-    <span class="pill open"><span class="dot"></span>Invites open</span>
-    <p>There is room in the current round.</p>
-    {browser}<a class="btn ghost" href="{url}">Start on Telegram</a>
-  </div>"#
-            )
-        }
-        // No link to give, so no instruction either. `return_url` is read
-        // once from `getMe` when the process starts and never retried, so
-        // this is not a blink — a bot that could not read its own name keeps
-        // this state until someone restarts it. Telling a visitor to go and
-        // message a bot we cannot name would be an instruction they have no
-        // way to follow, for hours. Say the true thing and offer the link
-        // that always works, which is what the full state already does.
-        Admission::Open { join_url: None } => {
-            let action = match visitor {
-                Visitor::NoAuth => {
-                    r#"<a class="btn ghost" href="https://github.com/watchcat/scout">Read the source</a>"#
-                }
-                _ => r#"<a class="btn" href="/sign-in">Start in your browser</a>"#,
-            };
-            format!(
-                r#"<div class="gate">
-    <span class="pill open"><span class="dot"></span>Invites open</span>
-    <p>There is room in the current round.</p>
-    {action}
-  </div>"#
-            )
-        }
-        Admission::Full => r#"<div class="gate">
-    <span class="pill full"><span class="dot"></span>Currently full</span>
-    <p>This round is closed. Come back soon — new rounds open regularly.</p>
-    <a class="btn ghost" href="https://github.com/watchcat/scout">Read the source</a>
-  </div>"#
-            .to_string(),
-    };
-    format!("{strip}{door}")
+    let actions = if actions.is_empty() { actions } else { format!(r#"<div class="gate-actions">{actions}</div>"#) };
+    format!(r#"<div class="gate">
+        {actions}
+        <p class="caption gate-note"><span class="pill {state}"><span class="dot" aria-hidden="true"></span>{label}</span><span>{note}</span></p>
+      </div>"#)
 }
 
 #[cfg(test)]
@@ -166,10 +139,10 @@ mod tests {
     #[test]
     fn the_template_still_has_somewhere_to_put_the_status() {
         // `replace` on a token that is not there does nothing and says
-        // nothing: the page would ship with no status strip at all, no
-        // error, no log line. The token is an HTML comment, which reads as
-        // inert to anyone editing index.html who has not read this file.
-        assert!(TEMPLATE.contains(TOKEN), "index.html has lost its {TOKEN}");
+        // nothing. Both the hero and closing section need a way in.
+        assert_eq!(TEMPLATE.matches(TOKEN).count(), 2);
+        let page = render(&Admission::Open { join_url: None }, Visitor::SignedOut);
+        assert_eq!(page.matches(r#"href="/sign-in""#).count(), 2);
     }
 
     #[test]
@@ -178,7 +151,7 @@ mod tests {
         // in index.html, with nothing joining them. Renaming a class in the
         // stylesheet would leave the strip unstyled and every other test
         // passing, because they all assert on text and links.
-        for class in ["gate", "pill", "open", "full", "dot", "btn", "ghost", "caption"] {
+        for class in ["gate", "gate-actions", "gate-note", "pill", "open", "full", "dot", "btn", "ghost", "caption"] {
             assert!(
                 TEMPLATE.contains(&format!(".{class}")),
                 "the strip emits class `{class}` and the page has no rule for it"
@@ -327,30 +300,14 @@ mod tests {
 
     #[test]
     fn motion_can_be_turned_off_and_cannot_hide_the_page() {
-        // Two separate guarantees, both easy to get wrong in ways that only
-        // show up on someone else's machine.
-        //
-        // `@starting-style` is load-bearing, not stylistic: the obvious
-        // alternative — `opacity:0` plus a forwards animation — leaves the
-        // page BLANK anywhere the animation does not run, where this
-        // degrades to simply appearing.
-        //
-        // And reduced motion has to override the starting style too. With
-        // only the resting rule overridden the content still travels its
-        // eight pixels, which is exactly what was asked not to happen.
-        let css = include_str!("index.html");
-        let css = &css[css.find("<style>").expect("styles")..css.find("</style>").expect("styles")];
-        assert!(
-            !css.contains("animation-fill-mode"),
-            "a fill-mode entrance can leave the page blank; use @starting-style"
-        );
-        let reduced = css
+        let rules = css();
+        let reduced = rules
             .find("prefers-reduced-motion")
             .expect("motion must be refusable");
-        assert!(
-            css[reduced..].contains("@starting-style"),
-            "reduced motion did not override the starting style, so the content still moves"
-        );
+        for property in ["scroll-behavior:auto", "transition:none", "transform:none"] {
+            assert!(rules[reduced..].contains(property), "reduced motion must apply {property}");
+        }
+        assert!(!rules.contains("animation-fill-mode"), "an entrance should not hide content");
     }
 
     #[test]
@@ -370,9 +327,15 @@ mod tests {
 
     use crate::tests::contrast;
 
-    /// The `#rrggbb` colour tokens one theme declares on the landing page.
+    fn css() -> &'static str {
+        TEMPLATE.split_once("<style>").unwrap().1.split_once("</style>").unwrap().0
+    }
+
+    /// The effective `#rrggbb` color tokens, including the root fallbacks.
     fn palette(theme: &str) -> std::collections::HashMap<String, String> {
-        crate::tests::theme_tokens(include_str!("index.html"), theme)
+        let mut tokens = crate::tests::theme_tokens(TEMPLATE, "solarized-dark");
+        tokens.extend(crate::tests::theme_tokens(TEMPLATE, theme));
+        tokens
             .into_iter()
             .filter(|(_, value)| value.len() == 7 && value.starts_with('#'))
             .collect()
@@ -384,9 +347,8 @@ mod tests {
         // matched nothing, so the stylesheet referenced `var(--link)` that
         // did not exist. Every link and the primary call to action would
         // have rendered with no colour, and no test would have said a word.
-        let css = include_str!("index.html");
-        let css = &css[css.find("<style>").expect("styles")..css.find("</style>").expect("styles")];
-        for theme in ["solarized-dark", "solarized-light", "light", "black"] {
+        let css = css();
+        for theme in crate::tests::THEMES {
             let defined = palette(theme);
             for (i, _) in css.match_indices("var(--") {
                 let rest = &css[i + 6..];
@@ -407,53 +369,24 @@ mod tests {
     fn the_text_on_this_page_can_be_read() {
         // Every displayed theme is checked independently; a palette that is
         // readable only while dark must not silently ship with the light modes.
-        for theme in ["solarized-dark", "solarized-light", "light", "black"] {
+        for theme in crate::tests::THEMES {
             let p = palette(theme);
-            let c = |name: &str| {
-                p.get(name).unwrap_or_else(|| panic!("{theme} has no --{name}")).clone()
-            };
-            let (bg, surface) = (c("base03"), c("base02"));
-
-            // (what it is, colour, behind, minimum)
-            let pairs: &[(&str, String, String, f64)] = &[
-                ("body and lede", c("base1"), bg.clone(), 4.5),
-                ("prose and labels", c("base0"), bg.clone(), 4.5),
-                // 44px display: large text, so 3:1 is the bar.
-                ("the second line of the headline", c("base00"), bg.clone(), 3.0),
-                ("anything on a raised surface", c("base1"), surface.clone(), 4.5),
-                ("the board's per-unit price", c("unit"), surface.clone(), 4.5),
-                ("the board's shipping cost", c("ship"), surface.clone(), 4.5),
-                ("link text", c("link"), bg.clone(), 4.5),
-                ("button label on its fill", c("button-text"), c("link"), 4.5),
-                ("button label on hover", c("button-text"), c("link-hover"), 4.5),
-            ];
-            for (what, fg, back, need) in pairs {
-                let got = contrast(fg, back);
+            for (fg, bg) in [
+                ("ink", "paper"), ("ink", "surface"), ("ink", "panel"),
+                ("muted", "paper"), ("muted", "surface"), ("muted", "panel"),
+                ("rust", "paper"), ("rust", "surface"), ("rust", "panel"),
+                ("good", "paper"), ("good", "surface"), ("warm", "paper"),
+                ("on-accent", "accent"), ("on-accent", "accent-hover"),
+                ("closing-ink", "closing"), ("closing-muted", "closing"),
+                ("closing-on", "closing-accent"), ("closing-on", "closing-hover"),
+            ] {
+                let got = contrast(&p[fg], &p[bg]);
                 assert!(
-                    got >= *need,
-                    "{theme} {what}: {fg} on {back} is {got:.2}:1, needs {need}:1"
+                    got >= 4.5,
+                    "{theme}: --{fg} on --{bg} is {got:.2}:1, needs 4.5:1"
                 );
             }
         }
-
-        // The pairs above prove the palettes are sound. They do not prove the
-        // rules reach for the right entries — reverting one rule to
-        // `base00` left this test green, which is the "passes for a
-        // different reason" failure. So: the two values that cannot carry
-        // text on the default ground must not be used as text.
-        let css = include_str!("index.html");
-        let css = &css[css.find("<style>").expect("styles")..css.find("</style>").expect("styles")];
-        assert!(
-            !css.contains("color:var(--base01)"),
-            "base01 is 2.79:1 on the solarized-dark background — it cannot carry text here"
-        );
-        // base00 is 3.37:1 there: under AA for body, over the 3:1 bar for
-        // large text. The headline's second line is the one place that holds.
-        assert_eq!(
-            css.matches("color:var(--base00)").count(),
-            1,
-            "base00 is only legible at display size; the headline is the one place for it"
-        );
     }
 
     #[test]

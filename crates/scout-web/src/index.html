@@ -3,297 +3,275 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Scout — a shopping researcher and a trip builder that doesn't make things up</title>
-<meta name="description" content="Shopping: real prices read from real pages, compared on landed cost and price per unit. Trips: live fares, a multi-city plan and a trip page you can share.">
-<meta property="og:title" content="Scout — a shopping researcher and a trip builder that doesn't make things up">
-<meta property="og:description" content="Finds the actual cheapest and shows the arithmetic. Real prices from real pages, compared per unit in Rust; live fares and a trip plan you can share.">
+<title>Scout — Your AI shopping assistant and trip planner</title>
+<meta name="description" content="Compare real shopping prices with delivery included, find flights, and build a trip you can share. Try Scout in your browser or on Telegram.">
+<link rel="canonical" href="https://goodscout.fyi/">
 <meta property="og:type" content="website">
-<meta name="twitter:card" content="summary">
+<meta property="og:site_name" content="Scout">
+<meta property="og:url" content="https://goodscout.fyi/">
+<meta property="og:title" content="Scout — Your AI shopping assistant and trip planner">
+<meta property="og:description" content="Compare real shopping prices with delivery included, find flights, and build a trip you can share. Try Scout in your browser or on Telegram.">
+<meta property="og:image" content="https://goodscout.fyi/assets/scout-social.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="960">
+<meta property="og:image:alt" content="Illustration of green binoculars, a folded map, and a price tag">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/assets/fraunces-600.woff2" as="font" type="font/woff2" crossorigin>
 <script src="/theme.js"></script>
 <style>
+  @font-face{
+    font-family:Fraunces; src:url('/assets/fraunces-600.woff2') format('woff2');
+    font-weight:600; font-style:normal; font-display:swap;
+  }
+  @font-face{
+    font-family:Fraunces; src:url('/assets/fraunces-600-italic.woff2') format('woff2');
+    font-weight:600; font-style:italic; font-display:swap;
+  }
   :root{
     color-scheme:dark;
-    --base03:#002b36; --base02:#073642; --base01:#586e75; --base00:#657b83;
-    --base0:#839496; --base1:#93a1a1; --base2:#eee8d5; --base3:#fdf6e3;
-    --yellow:#b58900; --orange:#cb4b16; --red:#dc322f; --magenta:#d33682;
-    --violet:#6c71c4; --blue:#268bd2; --cyan:#2aa198; --green:#859900;
-    /* A six-step type scale. Twelve sizes drifted onto this page one
-       reasonable half-pixel at a time. The display steps carry their own
-       clamp so every use site stays a bare var() — writing the clamp at the
-       use site would make h1 the single exception to the system, which is
-       the failure this exists to remove. */
-    --t-xs:13px; --t-sm:15px; --t-base:16px; --t-lede:19px;
-    --t-word:clamp(26px,3.4vw,32px); --t-display:clamp(33px,5.5vw,44px);
-    /* Spacing on a 4px base. */
-    --s-1:4px; --s-2:8px; --s-3:12px; --s-4:16px;
-    --s-5:24px; --s-6:32px; --s-7:48px; --s-8:72px;
-    /* One curve. The built-in easings are too weak to read as deliberate. */
+    --paper:#132721; --surface:#1d342b; --panel:#243d32; --ink:#fcf4e5; --muted:#c4d0be;
+    --accent:#f7d77e; --accent-hover:#ffe8a9; --on-accent:#1b3126; --line:#486153;
+    --rust:#f2a589; --good:#d8e9c0; --warm:#f6ceac; --focus:#f7d77e;
+    --closing:#f3d878; --closing-ink:#20372b; --closing-muted:#3c4a35;
+    --closing-accent:#203e32; --closing-hover:#325646; --closing-on:#fff7df;
+    --t-xs:.75rem; --t-sm:.875rem; --t-base:1rem; --t-body:1.0625rem;
+    --t-brand:1.875rem;
+    --t-lede:clamp(1.125rem,1.5vw,1.3125rem);
+    --t-card:clamp(1.75rem,3.2vw,2.8125rem);
+    --t-section:clamp(2.4375rem,5.1vw,4.25rem);
+    --t-display:clamp(2.75rem,6.15vw,6rem);
+    --s-1:.25rem; --s-2:.5rem; --s-3:.75rem; --s-4:1rem; --s-5:1.5rem;
+    --s-6:2rem; --s-7:3rem;
+    --s-gutter:clamp(1.125rem,4.4vw,4rem);
+    --s-section:clamp(3.75rem,8.5vw,8rem);
+    --s-card:clamp(1.25rem,3vw,2.5rem);
     --ease-out:cubic-bezier(.23,1,.32,1);
-    /* Was a bare #0d4a5a in two separate places. */
-    --rule:#0d4a5a;
-    /* Solarized's own blue is 4.08:1 here — under AA both as link text and
-       as the button fill behind base03 text. Lightened until both clear
-       4.5. This exact value was already the hover colour, so the hover
-       state had been more legible than the resting one all along. */
-    --link:#3196d8; --link-hover:#4aa3e0;
-    /* The board's two accents carry real numbers — the per-wash price and
-       the shipping cost — so they are text, not decoration. Solarized's
-       green and orange measure 4.06 and 2.82 on the board's surface;
-       these are the same hues lifted until they read. */
-    --unit:#93a800; --ship:#eb7a45;
-    --button-text:#002b36;
   }
   :root[data-theme="solarized-light"]{
     color-scheme:light;
-    --base03:#fdf6e3; --base02:#eee8d5; --base01:#586e75; --base00:#657b83;
-    --base0:#526773; --base1:#526773; --base2:#073642; --base3:#002b36;
-    --yellow:#8a6500; --orange:#a13f0f; --red:#c52d2a; --magenta:#a52f70;
-    --violet:#585eaf; --blue:#006da8; --cyan:#08716b; --green:#536800;
-    --rule:#c9c1ad; --link:#006da8; --link-hover:#005985;
-    --unit:#536800; --ship:#a13f0f; --button-text:#ffffff;
+    --paper:#faf7ee; --surface:#fffdf6; --panel:#efefe1; --ink:#19392d; --muted:#49594d;
+    --accent:#214438; --accent-hover:#325e4b; --on-accent:#fff8e7; --line:#cad1bf;
+    --rust:#9b482d; --good:#33593c; --warm:#824821; --focus:#85452e;
+    --closing:#203d32; --closing-ink:#fff4d7; --closing-muted:#e3e4cb;
+    --closing-accent:#f6de8e; --closing-hover:#ffeba9; --closing-on:#213a2c;
   }
   :root[data-theme="light"]{
     color-scheme:light;
-    --base03:#ffffff; --base02:#f2f4f7; --base01:#667085; --base00:#475467;
-    --base0:#475467; --base1:#344054; --base2:#101828; --base3:#101828;
-    --yellow:#855500; --orange:#b54708; --red:#b42318; --magenta:#a11067;
-    --violet:#6941c6; --blue:#175cd3; --cyan:#087681; --green:#4b6900;
-    --rule:#d0d5dd; --link:#175cd3; --link-hover:#1849a9;
-    --unit:#4b6900; --ship:#b54708; --button-text:#ffffff;
+    --paper:#ffffff; --surface:#fcfaf4; --panel:#edf1e9; --ink:#19392d; --muted:#45574c;
+    --accent:#214438; --accent-hover:#325e4b; --on-accent:#fff8e7; --line:#c6cfc4;
+    --rust:#974629; --good:#33593c; --warm:#824821; --focus:#85452e;
+    --closing:#203d32; --closing-ink:#fff4d7; --closing-muted:#e3e4cb;
+    --closing-accent:#f6de8e; --closing-hover:#ffeba9; --closing-on:#213a2c;
   }
   :root[data-theme="black"]{
     color-scheme:dark;
-    --base03:#000000; --base02:#111315; --base01:#a4aab2; --base00:#a4aab2;
-    --base0:#c1c7d0; --base1:#e6e8eb; --base2:#f4f5f6; --base3:#ffffff;
-    --yellow:#f5c542; --orange:#ff8a4c; --red:#ff6b6b; --magenta:#f472b6;
-    --violet:#a5a6ff; --blue:#63b3ff; --cyan:#55d6c2; --green:#b7d34b;
-    --rule:#343a40; --link:#63b3ff; --link-hover:#8cc9ff;
-    --unit:#b7d34b; --ship:#ff9a62; --button-text:#000000;
+    --paper:#090d0b; --surface:#111a15; --panel:#19251e; --ink:#fcf7e7; --muted:#c8d1c9;
+    --accent:#f7d77e; --accent-hover:#ffe8a9; --on-accent:#15271d; --line:#405248;
+    --rust:#f4ac91; --good:#d2e8be; --warm:#f6ceac; --focus:#f7d77e;
+    --closing:#21392d; --closing-ink:#fff4d7; --closing-muted:#e3e4cb;
+    --closing-accent:#f6de8e; --closing-hover:#ffeba9; --closing-on:#213a2c;
   }
-  *{box-sizing:border-box}
+  *,*::before,*::after{box-sizing:border-box}
+  html{scroll-behavior:smooth}
   body{
-    margin:0; background:var(--base03); color:var(--base1);
-    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
-    font-size:var(--t-base); line-height:1.65;
-    -webkit-font-smoothing:antialiased;
+    margin:0; background:var(--paper); color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+    font-size:var(--t-base); line-height:1.55; -webkit-font-smoothing:antialiased;
   }
-  .wrap{max-width:880px; margin:0 auto; padding:0 var(--s-5)}
-  a{color:var(--link); text-decoration:none;
-    transition:color 150ms var(--ease-out)}
-  code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.92em;
-    background:var(--base02); padding:1px var(--s-1); border-radius:3px; color:var(--cyan)}
-
-  /* No bottom padding: the last thing in here is a `.caption`, which
-     brings its own 32px, and the section below brings another 32. Three
-     spacings stacked to ninety-odd pixels of nothing under the gate. */
-  header{padding:var(--s-8) 0 0}
-  .topbar{display:flex; align-items:center; justify-content:space-between;
-    flex-wrap:wrap; gap:var(--s-4); margin-bottom:var(--s-5)}
-  /* The lockup: the mark at display size, wordmark beside it. Two things
-     it deliberately does not do. It does not carry the tile the .svg ships
-     with — that tile is a near-black green, and against the solarized
-     background it reads as a rendering seam rather than a choice. And it
-     does not thin its strokes for the larger size: lightening them looked
-     delicate next to a 700-weight wordmark, and a mark that changes shape
-     with its size is two marks. The geometry here is icon.svg's, untouched. */
-  .mark{display:flex; align-items:center; gap:var(--s-4);
-    color:var(--cyan)}
-  .mark .logo{width:96px; height:96px; flex:none}
-  .mark .word{font-size:var(--t-word); font-weight:700; letter-spacing:-.01em;
-    color:var(--base2)}
-  .theme-control{display:flex; align-items:center; gap:var(--s-2);
-    color:var(--base0); font-size:var(--t-xs); font-weight:600}
-  #theme-select{font:inherit; color:var(--base1); background:var(--base02);
-    border:1px solid var(--rule); border-radius:4px; padding:var(--s-2) var(--s-3)}
-  h1{font-size:var(--t-display); line-height:1.15; margin:0 0 var(--s-4); color:var(--base2);
-    font-weight:700; letter-spacing:-.02em}
-  /* base00, not base0: at 44px this is large text, which needs 3:1 rather
-     than 4.5, so the quieter value survives the fix. */
-  h1 em{font-style:normal; color:var(--base00)}
-  .lede{font-size:var(--t-lede); max-width:37em; margin:0 0 var(--s-6); color:var(--base1)}
-
-  .board{
-    background:var(--base02); border-radius:6px; padding:var(--s-4); margin:0 0 var(--s-3);
-    font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:var(--t-xs);
-    overflow-x:auto; line-height:2;
-  }
-  /* A grid, not a run of preformatted text. Fixed columns keep the
-     numbers under one another the way the monospace run did, and let the
-     phone rule at the foot of this sheet rearrange the same cells instead
-     of scrolling them off the edge — what fell off there was the shop,
-     which is half of what is being compared. */
-  .board .row{display:grid; grid-template-columns:5.4em 6.6em 1.4em 6em 1fr;
-    align-items:baseline; gap:0 var(--s-3); margin:0; color:var(--base1);
-    padding-left:var(--s-3); border-left:2px solid transparent}
-  .board .to{color:var(--base0)}
-  .board .size{color:var(--base0)}
-  /* The winner is marked, not merely brighter: the eye should land on it
-     before it reads a single number. `--green` because that is already the
-     colour the per-unit figure is written in. */
-  .board .row.win{color:var(--base2); border-left-color:var(--green)}
-  .board .unit{color:var(--unit); font-weight:600}
-  .board .ship{color:var(--ship)}
-  .board .shop{color:var(--base1); display:grid; grid-template-columns:9.6em auto}
-  .board .hdr{color:var(--base1); border-bottom:1px solid var(--rule);
-    padding-bottom:var(--s-2); margin-bottom:var(--s-2)}
-  .caption{font-size:var(--t-xs); color:var(--base0); margin:0 0 var(--s-6); max-width:44em}
-
-  /* The sign-in line below this reuses `.caption`, which sets no top
-     margin — under the board that is right, because the board sets its
-     own. Here it left the link touching the box. */
-  .gate{background:var(--base02); border:1px solid var(--rule); border-radius:6px;
-    margin:0 0 var(--s-3); padding:var(--s-5); display:flex; align-items:center; gap:var(--s-5); flex-wrap:wrap}
-  .pill{display:inline-flex; align-items:center; gap:var(--s-2); font-size:var(--t-xs);
-    font-weight:600; padding:var(--s-1) var(--s-3); border-radius:999px; white-space:nowrap}
-  .pill.open{background:rgba(133,153,0,.14); color:var(--green); border:1px solid rgba(133,153,0,.35)}
-  .pill.full{background:rgba(203,75,22,.14); color:var(--orange); border:1px solid rgba(203,75,22,.35)}
-  .dot{width:7px; height:7px; border-radius:50%; background:currentColor}
-  .gate p{margin:0; flex:1; min-width:220px; font-size:var(--t-sm)}
-  .btn{background:var(--link); color:var(--button-text); font-weight:650;
-    font-size:var(--t-sm); padding:var(--s-3) var(--s-5); border-radius:5px;
-    border:0; white-space:nowrap}
-  .btn.ghost{background:transparent; color:var(--base1); border:1px solid var(--base01)}
-  .btn{transition:transform 160ms var(--ease-out), background 150ms var(--ease-out)}
-  /* Every pressable answers a press. A button that does not move when
-     pressed does not feel like it heard you. */
+  .wrap{width:min(100%,88rem); margin-inline:auto; padding-inline:var(--s-gutter)}
+  a{color:inherit; text-underline-offset:.23em}
+  :focus-visible{outline:2px solid var(--focus); outline-offset:4px}
+  h1,h2,h3,p,figure,blockquote{margin:0}
+  h1,h2,h3,.brand{font-family:Fraunces,Georgia,serif; font-weight:600}
+  h1{font-size:var(--t-display); line-height:1.01; letter-spacing:-.055em; word-spacing:.055em}
+  h1 em{display:block; color:var(--rust); font-weight:600}
+  h2{font-size:var(--t-section); line-height:1.06; letter-spacing:-.052em; text-wrap:balance}
+  h3,.brand{font-size:var(--t-card); line-height:1.08; letter-spacing:-.041em}
+  img{display:block; width:100%; height:auto}
+  [id]{scroll-margin-top:var(--s-5)}
+  .svg-library{position:absolute; width:0; height:0; overflow:hidden}
+  .icon{width:1.18em; height:1.18em; flex:none; vertical-align:middle}
+  .icon-stroke{fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round}
+  .skip{position:absolute; left:var(--s-4); top:var(--s-4); z-index:2}
+  .skip:not(:focus){clip-path:inset(50%); width:1px; height:1px; overflow:hidden}
+  .site-head{border-bottom:1px solid var(--line)}
+  .site-nav{min-height:5rem; display:flex; align-items:center; justify-content:space-between; gap:var(--s-5)}
+  .brand{display:inline-flex; align-items:center; gap:var(--s-3); text-decoration:none; font-size:var(--t-brand)}
+  .logo{width:2.25rem; height:2.25rem; border-radius:50%; background:var(--accent); color:var(--on-accent); flex:none}
+  .nav-links,.platforms{list-style:none; margin:0; padding:0}
+  .nav-links{display:flex; gap:clamp(1rem,3vw,2.5rem); align-items:center}
+  .nav-links a{display:inline-flex; align-items:center; min-height:2.75rem; font-size:var(--t-sm); font-weight:650; text-decoration:none}
+  .kicker{display:flex; align-items:center; gap:var(--s-2); color:var(--rust);
+    font-size:var(--t-xs); font-weight:750; letter-spacing:.13em; text-transform:uppercase}
+  .hero{display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.03fr); align-items:center;
+    gap:clamp(2rem,4.2vw,4.25rem); padding-block:clamp(2.25rem,5.4vw,5rem) var(--s-7)}
+  .hero-copy{min-width:0}
+  .hero-copy .kicker{margin-bottom:var(--s-4)}
+  .lede{max-width:32em; margin-top:var(--s-5); color:var(--muted); font-size:var(--t-lede); line-height:1.5}
+  .hero-art{overflow:hidden; border-radius:1.5rem; background:#f5dd84; color:#253d2d}
+  .hero-art img{aspect-ratio:5/4}
+  .hero-art figcaption{display:flex; justify-content:space-between; gap:var(--s-2);
+    padding:var(--s-3) var(--s-5); border-top:1px solid #253d2d44;
+    font-size:var(--t-xs); text-transform:uppercase; letter-spacing:.13em; font-weight:750}
+  .gate{display:grid; gap:var(--s-3); justify-items:start; margin-top:var(--s-6)}
+  .gate-actions{display:flex; flex-wrap:wrap; align-items:center; gap:var(--s-2) var(--s-3)}
+  .btn{display:inline-flex; justify-content:center; align-items:center; gap:var(--s-2);
+    min-height:3.125rem; color:var(--on-accent); background:var(--accent); border:1px solid transparent;
+    padding:var(--s-2) var(--s-5); border-radius:999px; text-decoration:none;
+    font-size:var(--t-sm); font-weight:730; line-height:1.25;
+    transition:transform 160ms var(--ease-out),background-color 160ms var(--ease-out),border-color 160ms var(--ease-out)}
+  .btn.ghost{background:transparent; border-color:var(--line); color:var(--ink)}
+  .nav-action{min-height:2.75rem; padding-inline:var(--s-4)}
   .btn:active{transform:scale(.97)}
-  /* A keyboard visitor has to be able to see where they are. The primary
-     call to action is a link with no underline inside a borderless button,
-     so before this there was nothing but the browser default to go on. */
-  a:focus-visible,.btn:focus-visible,#theme-select:focus-visible{outline:2px solid var(--link);
-    outline-offset:2px; border-radius:3px}
-  /* Gated: on a touch device hover fires on tap and then sticks, so the
-     Telegram button stayed lit after it had been pressed. */
+  .caption{font-size:var(--t-sm); color:var(--muted)}
+  .gate-note{display:flex; flex-wrap:wrap; align-items:center; gap:var(--s-1) var(--s-2)}
+  .pill{display:inline-flex; align-items:center; gap:var(--s-2); font-weight:720}
+  .pill.open{color:var(--good)}
+  .pill.full{color:var(--warm)}
+  .dot{width:.5rem; height:.5rem; border-radius:50%; background:currentColor; flex:none}
+  .assurances{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:0;
+    padding:var(--s-4) 0; border-block:1px solid var(--line); list-style:none}
+  .assurances li{display:flex; align-items:center; justify-content:center; gap:var(--s-3);
+    padding:var(--s-1) var(--s-2); text-align:left; font-size:var(--t-sm); font-weight:680}
+  .assurances li+li{border-left:1px solid var(--line)}
+  .assurances .icon{color:var(--rust)}
+  .band{padding-block:var(--s-section)}
+  .section-head{max-width:44rem; margin:0 auto var(--s-7); text-align:center}
+  .section-head .kicker{justify-content:center}
+  .section-head h2,.editorial h2,.closing h2{margin-top:var(--s-3)}
+  .section-head p:last-child,.editorial>p:not(.kicker){margin-top:var(--s-4); color:var(--muted); font-size:var(--t-body)}
+  .feature-grid{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--s-5)}
+  .feature-card{overflow:hidden; border:1px solid var(--line); border-radius:1.375rem; background:var(--surface)}
+  .feature-art{aspect-ratio:1.55; object-fit:cover; object-position:center 46%}
+  .feature-card:first-child .feature-art{background:#dce1fa}
+  .feature-card:last-child .feature-art{background:#f4d6c5}
+  .feature-copy{padding:var(--s-card)}
+  .feature-copy h3{margin-top:var(--s-2)}
+  .prompt{display:flex; align-items:baseline; gap:var(--s-2); margin-top:var(--s-5);
+    padding:var(--s-3) var(--s-4); border-radius:.625rem; background:var(--panel);
+    font-size:var(--t-sm); font-weight:650}
+  .prompt .icon{color:var(--rust); align-self:center}
+  .checks{display:grid; gap:var(--s-3); list-style:none; margin:var(--s-5) 0 0; padding:0; color:var(--muted)}
+  .checks li{display:grid; grid-template-columns:auto 1fr; gap:var(--s-3)}
+  .checks .icon{color:var(--good); margin-top:.22em}
+  .proof-band{background:var(--panel); border-block:1px solid var(--line)}
+  .proof,.trip-showcase,.questions{display:grid; grid-template-columns:minmax(0,.86fr) minmax(0,1.14fr);
+    align-items:center; gap:clamp(2rem,5.4vw,5.5rem)}
+  .editorial h2,.editorial>p{max-width:32rem}
+  .evidence{list-style:none; margin:var(--s-6) 0 0; padding:0}
+  .evidence li{display:flex; align-items:flex-start; gap:var(--s-3); padding-block:var(--s-3); border-top:1px solid var(--line)}
+  .evidence .icon{color:var(--rust); margin-top:.22em}
+  .receipt{background:var(--surface); border:1px solid var(--line); border-radius:1.25rem;
+    padding:var(--s-card); box-shadow:0 .9rem 1.8rem #0000000b}
+  .receipt-title{display:flex; align-items:center; justify-content:space-between; gap:var(--s-3); margin-bottom:var(--s-2)}
+  .receipt-title .icon{color:var(--rust)}
+  .receipt table{border-collapse:collapse; width:100%; color:var(--ink); font-variant-numeric:tabular-nums}
+  .receipt caption{text-align:left; margin-bottom:var(--s-3); font-weight:750}
+  .receipt th,.receipt td{text-align:right; padding:var(--s-3) var(--s-2); border-top:1px solid var(--line); vertical-align:top}
+  .receipt thead th{color:var(--muted); font-size:var(--t-xs); font-weight:650}
+  .receipt th:first-child{text-align:left; padding-left:0; overflow-wrap:anywhere}
+  .receipt th:last-child,.receipt td:last-child{padding-right:0}
+  .receipt tbody th{font-size:var(--t-sm)}
+  .receipt small{display:block; color:var(--muted); font-size:var(--t-xs); font-weight:500}
+  .receipt .best{color:var(--good); font-weight:760}
+  .receipt figcaption{margin-top:var(--s-3); padding-top:var(--s-3); border-top:1px dashed var(--line)}
+  .trip-showcase{grid-template-columns:minmax(0,1.25fr) minmax(0,.75fr)}
+  .trip-showcase .editorial{grid-column:2; grid-row:1}
+  .trip-figure{grid-column:1; grid-row:1; min-width:0}
+  .trip-shot{display:block; overflow:hidden; border:1px solid var(--line); border-radius:1rem; background:var(--surface);
+    box-shadow:0 1rem 2rem #00000018}
+  .trip-figure figcaption{margin-top:var(--s-3)}
+  .platforms{display:flex; flex-wrap:wrap; gap:var(--s-2); margin-top:var(--s-5)}
+  .platforms li{display:flex; gap:var(--s-2); align-items:center; border:1px solid var(--line); border-radius:999px;
+    padding:var(--s-2) var(--s-3); font-size:var(--t-xs); font-weight:680}
+  .platforms .icon{color:var(--rust)}
+  .questions{padding-block:var(--s-7) var(--s-section); border-top:1px solid var(--line); align-items:start}
+  .faq details{border-bottom:1px solid var(--line)}
+  .faq details:first-child{border-top:1px solid var(--line)}
+  .faq summary{display:flex; justify-content:space-between; align-items:center; gap:var(--s-3); list-style:none;
+    cursor:pointer; font-weight:680; padding:var(--s-4) var(--s-2)}
+  .faq summary::-webkit-details-marker{display:none}
+  .faq summary::after{content:"+"; color:var(--rust); flex:none; font-size:var(--t-lede); line-height:1}
+  .faq details[open] summary::after{content:"−"}
+  .faq p{padding:0 var(--s-2) var(--s-4); color:var(--muted); font-size:var(--t-sm)}
+  .closing{
+    --ink:var(--closing-ink); --muted:var(--closing-muted); --focus:var(--closing-accent);
+    --accent:var(--closing-accent); --accent-hover:var(--closing-hover); --on-accent:var(--closing-on);
+    --good:var(--closing-ink); --warm:var(--closing-ink); --rust:var(--closing-ink); --line:var(--closing-muted);
+    position:relative; isolation:isolate; overflow:hidden; text-align:center; background:var(--closing);
+    color:var(--ink); border-radius:1.5rem; padding:clamp(2.5rem,6.3vw,5.5rem) var(--s-5);
+  }
+  .closing::before,.closing::after{content:""; position:absolute; z-index:-1; pointer-events:none;
+    width:19rem; aspect-ratio:1; border:1px dashed currentColor; border-radius:50%; opacity:.2; transform:rotate(-20deg) scaleX(.66)}
+  .closing::before{left:-7rem; top:8%}
+  .closing::after{right:-8rem; bottom:1%}
+  .closing .kicker,.closing .gate-actions,.closing .gate-note{justify-content:center}
+  .closing>p:not(.kicker){margin-top:var(--s-4); color:var(--muted)}
+  .closing .gate{justify-items:center}
+  .site-foot{display:flex; justify-content:space-between; align-items:center; gap:var(--s-5);
+    padding-block:var(--s-6); color:var(--muted); font-size:var(--t-sm)}
+  .foot-links{display:flex; flex-wrap:wrap; align-items:center; gap:var(--s-3) var(--s-5)}
+  .theme-control{display:flex; align-items:center; gap:var(--s-2)}
+  #theme-select{font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--line);
+    border-radius:.45rem; padding:var(--s-2) var(--s-3); min-height:2.75rem}
   @media (hover:hover) and (pointer:fine){
-    a:hover{text-decoration:underline}
-    .btn:hover{text-decoration:none; background:var(--link-hover)}
-    .btn.ghost:hover{background:transparent; color:var(--base2)}
+    .nav-links a:hover,.site-foot a:hover{text-decoration:underline}
+    .btn:hover{background:var(--accent-hover)}
+    .btn.ghost:hover{border-color:currentColor}
+    .hero-art img{transition:transform 400ms var(--ease-out)}
+    .hero-art:hover img{transform:scale(1.025)}
   }
-
-  section{padding:var(--s-6) 0}
-  h2{font-size:var(--t-xs); letter-spacing:.14em; text-transform:uppercase;
-    color:var(--base0); margin:0 0 var(--s-4); font-weight:600}
-  h3{margin:0 0 var(--s-2); font-size:var(--t-base); color:var(--base1); font-weight:650}
-  .cols{display:grid; grid-template-columns:repeat(3,1fr); gap:var(--s-5)}
-  .cols p{margin:0; font-size:var(--t-sm); color:var(--base0)}
-
-  .trip-feature,.part{padding-top:var(--s-7)}
-  /* A part's heading belongs to the sections after it, so it brings no
-     space of its own underneath: the next section's padding is the gap. */
-  .part{padding-bottom:0}
-  .part .feature-head{margin-bottom:0}
-  .feature-head{max-width:43em; margin-bottom:var(--s-5)}
-  .feature-head .kicker{margin:0 0 var(--s-2); color:var(--cyan); font-size:var(--t-xs);
-    font-weight:650; letter-spacing:.14em; text-transform:uppercase}
-  h2.feature-title{margin:0 0 var(--s-3); color:var(--base2); font-size:var(--t-word);
-    line-height:1.2; letter-spacing:-.02em; text-transform:none}
-  .feature-head>p:last-child{margin:0; color:var(--base1); font-size:var(--t-lede)}
-  .trip-shot{display:block; margin:0 0 var(--s-4); overflow:hidden; line-height:0;
-    border:1px solid var(--rule); border-radius:6px; background:var(--base02);
-    box-shadow:0 18px 50px rgba(0,0,0,.24)}
-  .trip-shot img{display:block; width:100%; height:auto}
-  .feature-proof{display:grid; grid-template-columns:repeat(3,1fr); gap:var(--s-5);
-    margin-top:var(--s-5)}
-  .feature-proof strong{display:block; margin-bottom:var(--s-1); color:var(--base1);
-    font-size:var(--t-sm)}
-  .feature-proof p{margin:0; color:var(--base0); font-size:var(--t-sm)}
-
-  .chat{background:var(--base02); border-left:3px solid var(--violet);
-    padding:var(--s-3) var(--s-4); border-radius:0 4px 4px 0; margin:0 0 var(--s-3);
-    font-size:var(--t-sm); color:var(--base1); font-style:italic}
-
-  .src{border-top:1px solid var(--base02); padding:var(--s-4) 0; display:grid;
-    grid-template-columns:170px 1fr; gap:var(--s-5); align-items:start}
-  .src .who{font-weight:650; color:var(--base1); font-size:var(--t-sm)}
-  .src .tag{display:block; font-size:var(--t-xs); font-weight:600; letter-spacing:.08em;
-    text-transform:uppercase; margin-top:var(--s-1)}
-  .tag.official{color:var(--green)}
-  .tag.unofficial{color:var(--yellow)}
-  .tag.read{color:var(--cyan)}
-  .src p{margin:0; font-size:var(--t-sm); color:var(--base0)}
-
-  table{width:100%; border-collapse:collapse; font-size:var(--t-sm)}
-  td{padding:var(--s-3) 0; vertical-align:top; border-top:1px solid var(--base02)}
-  td.bad{color:var(--base0); width:50%; padding-right:var(--s-5)}
-  td.good{color:var(--base1)}
-  .bad b{color:var(--red); font-weight:600}
-  .good b{color:var(--green); font-weight:600}
-
-  .aside{background:var(--base02); border-radius:6px; padding:var(--s-4) var(--s-5);
-    font-size:var(--t-sm)}
-  .aside h3{margin-bottom:var(--s-2)}
-  .aside p{margin:0; color:var(--base1)}
-
-  footer{margin-top:var(--s-6); padding:var(--s-5) 0 var(--s-8); border-top:1px solid var(--base02);
-    font-size:var(--t-sm); color:var(--base0); display:flex; gap:var(--s-5); flex-wrap:wrap}
-  /* Motion is spent where it is seen rarely and withheld where it is seen
-     constantly. A visitor meets this page once or twice; /chat is used
-     every day and deliberately has none of this.
-
-     `@starting-style` rather than `opacity:0` with a forwards animation,
-     because the failure modes differ and only one is acceptable: without
-     support here the content simply appears un-animated, where a fill-mode
-     approach that does not run leaves the page blank. A decorative
-     flourish must not be able to hide the product. */
-  .cols>div,.feature-proof>div,.src{
-    opacity:1; transform:translateY(0);
-    transition:opacity 320ms var(--ease-out), transform 320ms var(--ease-out);
+  @media (max-width:62rem){
+    .hero{gap:var(--s-5)}
+    .hero-art figcaption{padding-inline:var(--s-4)}
   }
-  @starting-style{
-    .cols>div,.feature-proof>div,.src{opacity:0; transform:translateY(8px)}
+  @media (max-width:48rem){
+    .site-nav{flex-wrap:wrap; gap:var(--s-2) var(--s-4); padding-block:var(--s-3) var(--s-1)}
+    .nav-links{order:3; width:100%; gap:var(--s-6); border-top:1px solid var(--line); margin-top:var(--s-1)}
+    .hero,.proof,.trip-showcase,.questions{grid-template-columns:minmax(0,1fr); gap:var(--s-6)}
+    .hero{--t-display:clamp(2.75rem,10.7vw,5rem); padding-bottom:var(--s-5)}
+    .hero-art{border-radius:1rem}
+    .hero-art img{aspect-ratio:5/4}
+    .feature-grid{grid-template-columns:1fr}
+    .section-head{margin-bottom:var(--s-6); text-align:left}
+    .section-head .kicker{justify-content:start}
+    h2{text-wrap:initial}
+    .trip-showcase .editorial,.trip-figure{grid-column:auto; grid-row:auto}
+    .assurances li{flex-direction:column; gap:var(--s-2); text-align:center; font-size:var(--t-xs)}
+    .site-foot{flex-wrap:wrap; gap:var(--s-3)}
   }
-  .cols>div:nth-child(2),.src:nth-of-type(2){transition-delay:40ms}
-  .cols>div:nth-child(3),.src:nth-of-type(3){transition-delay:80ms}
-  .src:nth-of-type(4){transition-delay:120ms}
-
-  /* Movement is what causes motion sickness, not change — so the fade
-     stays and every transform goes, including the one in the starting
-     style. Without that second override the content would still travel
-     eight pixels, which is the whole thing being asked for. */
+  @media (max-width:30rem){
+    .gate-actions{gap:var(--s-2)}
+    .gate-actions .btn{padding-inline:var(--s-4)}
+  }
+  @media (max-width:23rem){
+    .hero{--t-display:clamp(2.3rem,11.5vw,2.75rem)}
+    .receipt th,.receipt td{padding-inline:var(--s-1)}
+  }
   @media (prefers-reduced-motion:reduce){
-    .cols>div,.feature-proof>div,.src{transform:none}
-    @starting-style{
-      .cols>div,.feature-proof>div,.src{transform:none}
-    }
-    .btn:active{transform:none}
-  }
-
-  @media(max-width:680px){
-    /* The five monospace columns are wider than a phone, and the one that
-       fell off the right was the shop. Same cells, two rows each: who is
-       selling and what it costs per wash on top, what you actually hand
-       over underneath. */
-    .board{line-height:1.5; padding:var(--s-3) var(--s-3) var(--s-2)}
-    .board .hdr,.board .to{display:none}
-    .board .row{grid-template-columns:1fr auto; gap:1px var(--s-3);
-      padding:var(--s-3) 0 var(--s-3) var(--s-3)}
-    .board .row + .row{border-top:1px solid var(--rule)}
-    .board .row>:nth-child(5){grid-area:1 / 1}
-    .board .row>:nth-child(4){grid-area:1 / 2; justify-self:end; font-size:var(--t-base)}
-    .board .row>:nth-child(4)::after{content:' per wash'; font-size:.72em; color:var(--base0)}
-    .board .row>:nth-child(1){grid-area:2 / 1}
-    .board .row>:nth-child(2){grid-area:2 / 2; justify-self:end}
-    .board .shop{display:block}
-    .board .size{display:block; font-size:.92em}
-    .mark{gap:var(--s-3)}
-    .mark .logo{width:66px; height:66px}
-    .cols{grid-template-columns:1fr; gap:var(--s-4)}
-    .feature-proof{grid-template-columns:1fr; gap:var(--s-4)}
-    .src{grid-template-columns:1fr; gap:var(--s-2)}
-    td.bad,td.good{display:block; width:auto; padding-right:0}
-    td.bad{border-top:1px solid var(--base02); padding-bottom:var(--s-1)}
-    td.good{border-top:0; padding-top:0}
+    html{scroll-behavior:auto}
+    .btn,.hero-art img{transition:none}
+    .btn:active,.hero-art:hover img{transform:none}
   }
 </style>
 </head>
 <body>
-
-<div class="wrap">
-
-<header>
-  <div class="topbar">
-    <div class="mark">
+<svg class="svg-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+  <symbol id="i-spark" viewBox="0 0 24 24"><path fill="currentColor" d="M12 0c.8 8.5 3.5 11.2 12 12-8.5.8-11.2 3.5-12 12C11.2 15.5 8.5 12.8 0 12 8.5 11.2 11.2 8.5 12 0Z"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path class="icon-stroke" d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path class="icon-stroke" d="m5 12 4.5 4.5L19 7"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24"><path class="icon-stroke" d="M3.5 4.5h8L21 14l-7 7-10.5-10.5v-6Z M8 9h.01"/></symbol>
+  <symbol id="i-route" viewBox="0 0 24 24"><path class="icon-stroke" d="M7 6h10a3 3 0 0 1 0 6H7a3 3 0 0 0 0 6h10M5 6a2 2 0 1 0 0 .01M21 18a2 2 0 1 0 0 .01"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path class="icon-stroke" d="m12 3 7 3v5c0 4.3-2.8 7.6-7 10-4.2-2.4-7-5.7-7-10V6l7-3Z m-3 9 2 2 4-4"/></symbol>
+  <symbol id="i-source" viewBox="0 0 24 24"><path class="icon-stroke" d="M10 13.5a4 4 0 0 0 5.7 0l4-4a4 4 0 0 0-5.7-5.7l-1.7 1.7m1.7 5a4 4 0 0 0-5.7 0l-4 4a4 4 0 0 0 5.7 5.7l1.7-1.7"/></symbol>
+  <symbol id="i-browser" viewBox="0 0 24 24"><path class="icon-stroke" d="M4 5h16v14H4zM4 9h16m-13-2h.01M10 7h.01"/></symbol>
+  <symbol id="i-telegram" viewBox="0 0 24 24"><path class="icon-stroke" d="m3 10 18-6-4 16-5-5-3 3v-6l8-5-9 6-5-3Z"/></symbol>
+</svg>
+<a class="btn skip" href="#main">Skip to content</a>
+<header class="site-head">
+  <nav class="wrap site-nav" aria-label="Main navigation">
+    <a class="brand" href="/" aria-label="Scout home">
       <svg class="logo" viewBox="0 0 72 72" aria-hidden="true">
         <g fill="none" stroke="currentColor">
           <circle cx="23.5" cy="36" r="11.5" stroke-width="3.2"/>
@@ -303,7 +281,164 @@
         </g>
         <rect x="34" y="33.4" width="4" height="5.2" fill="currentColor"/>
       </svg>
-      <span class="word">Scout</span>
+      Scout
+    </a>
+    <ul class="nav-links">
+      <li><a href="#shopping">Shopping</a></li>
+      <li><a href="#trips">Trips</a></li>
+      <li><a href="#why-scout">Why Scout</a></li>
+    </ul>
+    <a class="btn ghost nav-action" href="#get-started">Get started <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+  </nav>
+</header>
+
+<main id="main">
+<div class="wrap">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-copy">
+      <p class="kicker"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg> Your AI shopping &amp; travel assistant</p>
+      <h1 id="hero-title">Shop smarter. <em>Travel better.</em></h1>
+      <p class="lede">Find the better deal, shipping included. Compare flights and build a trip you can share. Just ask Scout in your browser or on Telegram.</p>
+      <!--STATUS-->
+    </div>
+    <figure class="hero-art">
+      <img src="/assets/scout-hero.webp" srcset="/assets/scout-hero-small.webp 640w, /assets/scout-hero.webp 1200w"
+           sizes="(max-width: 48rem) 92vw, (max-width: 88rem) 46vw, 640px" width="1200" height="960"
+           fetchpriority="high" alt="Green binoculars resting on a folded map with a price tag">
+      <figcaption aria-hidden="true"><span>The Scout Field Guide</span><span>Fig. 01</span></figcaption>
+    </figure>
+  </section>
+
+  <ul class="assurances" aria-label="What to expect from Scout">
+    <li><svg class="icon" aria-hidden="true"><use href="#i-tag"/></svg> Prices from real listings</li>
+    <li><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg> Trip plans you can share</li>
+    <li><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg> You buy and book</li>
+  </ul>
+
+  <section class="band" aria-labelledby="uses-title">
+    <div class="section-head">
+      <p class="kicker">What you can do</p>
+      <h2 id="uses-title">Less searching. More finding.</h2>
+      <p>Start with a question, then narrow it down in the same chat.</p>
+    </div>
+    <div class="feature-grid">
+      <article class="feature-card" id="shopping" aria-labelledby="shopping-title">
+        <img class="feature-art" src="/assets/scout-shopping.webp" width="1000" height="750" loading="lazy" decoding="async" alt="">
+        <div class="feature-copy">
+          <p class="kicker">01 / Shopping</p>
+          <h3 id="shopping-title">Find the better deal</h3>
+          <blockquote class="prompt"><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>“Find me running shoes under €100, including second-hand.”</blockquote>
+          <ul class="checks">
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Compare what you’ll pay with delivery, even when pack sizes differ.</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Search local shops, your favourites, and second-hand marketplaces.</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Set a target price. Scout checks daily and alerts you on Telegram when it finds a match.</span></li>
+          </ul>
+        </div>
+      </article>
+      <article class="feature-card" id="trips" aria-labelledby="trips-title">
+        <img class="feature-art" src="/assets/scout-trips.webp" width="1000" height="750" loading="lazy" decoding="async" alt="">
+        <div class="feature-copy">
+          <p class="kicker">02 / Trips</p>
+          <h3 id="trips-title">Plan a trip together</h3>
+          <blockquote class="prompt"><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>“Find me a flight to Lisbon and help me plan three days there.”</blockquote>
+          <ul class="checks">
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Compare flight times, layovers and baggage. See what’s bookable and what’s an estimate.</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Make a day-by-day itinerary and share a link so friends can help plan it.</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Forward confirmations or send PDF tickets, then add them after you check the details.</span></li>
+          </ul>
+        </div>
+      </article>
+    </div>
+  </section>
+</div>
+
+<section id="why-scout" class="proof-band" aria-labelledby="proof-title">
+  <div class="wrap band proof">
+    <div class="editorial">
+      <p class="kicker">Why Scout</p>
+      <h2 id="proof-title">A better answer shows its work.</h2>
+      <p>Search results show a price. Scout checks the listing, adds delivery where it can, and compares like for like. That €12.95 pack of detergent? It still costs more per wash.</p>
+      <ul class="evidence">
+        <li><svg class="icon" aria-hidden="true"><use href="#i-source"/></svg><span><strong>Check the source.</strong> Scout gives you the links so you can see the listing yourself.</span></li>
+        <li><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span><strong>Know what’s missing.</strong> If Scout can’t verify a price or find shipping, it says so.</span></li>
+      </ul>
+    </div>
+    <figure class="receipt">
+      <div class="receipt-title">
+        <p class="kicker">From a real comparison</p>
+        <svg class="icon" aria-hidden="true"><use href="#i-tag"/></svg>
+      </div>
+      <table>
+        <caption>Which pack is better value?</caption>
+        <thead><tr><th scope="col">Offer</th><th scope="col">With delivery</th><th scope="col">Per wash</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">bol.com <small>60 washes</small></th><td>€18.49 <small>Free delivery</small></td><td class="best">€0.31 <small>Best value</small></td></tr>
+          <tr><th scope="row">123schoon.nl <small>40 washes</small></th><td>€17.90 <small>€12.95 + €4.95</small></td><td>€0.45</td></tr>
+          <tr><th scope="row">Marktplaats <small>60 washes</small></th><td>€32.15 <small>€15.17 + €16.98</small></td><td>€0.54</td></tr>
+        </tbody>
+      </table>
+      <figcaption class="caption">A past example, not live prices. Sorted by cost per wash.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<div class="wrap">
+  <section class="band trip-showcase" aria-labelledby="planner-title">
+    <div class="editorial">
+      <p class="kicker">From first flight to last day</p>
+      <h2 id="planner-title">Your trip has a home.</h2>
+      <p>Open one page for your flights, stays, tickets and things to do. See what’s booked and what still needs a decision. Share the plan with your travel companions or save it as a PDF.</p>
+      <p>Pick up the same conversation in your browser or in Telegram. Your itinerary opens as a Mini App right from the <strong>Trips</strong> button.</p>
+      <ul class="platforms" aria-label="Where you can use Scout">
+        <li><svg class="icon" aria-hidden="true"><use href="#i-browser"/></svg> Browser</li>
+        <li><svg class="icon" aria-hidden="true"><use href="#i-telegram"/></svg> Telegram bot</li>
+        <li><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg> Telegram Mini App</li>
+      </ul>
+    </div>
+    <figure class="trip-figure">
+      <picture class="trip-shot">
+        <source media="(max-width: 30rem)" srcset="/assets/trips-mobile.webp" width="390" height="844">
+        <img src="/assets/trips-desktop.webp" width="1360" height="960" loading="lazy" decoding="async"
+             alt="Scout trip planner showing the route and a row for each day, with booked activities and items still to book">
+      </picture>
+      <figcaption class="caption">An example itinerary in Scout.</figcaption>
+    </figure>
+  </section>
+
+  <section class="questions" aria-labelledby="questions-title">
+    <div class="editorial">
+      <p class="kicker">Good to know</p>
+      <h2 id="questions-title">A few quick answers.</h2>
+    </div>
+    <div class="faq">
+      <details>
+        <summary>Does Scout buy things or book flights for me?</summary>
+        <p>No. Scout researches the options and shares what it finds. You choose what to buy or book and pay the seller yourself.</p>
+      </details>
+      <details>
+        <summary>Where does Scout look for products?</summary>
+        <p>It searches the web, including local stores and second-hand sites. Shopping coverage is strongest in the Netherlands and Europe. Tell Scout which shops to include.</p>
+      </details>
+      <details>
+        <summary>Can Scout find hotels and trains too?</summary>
+        <p>Scout searches flights. You can add stays, train rides and activities from your own bookings, or forward the confirmations to Scout.</p>
+      </details>
+    </div>
+  </section>
+
+  <section id="get-started" class="closing" aria-labelledby="closing-title">
+    <p class="kicker"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg> Try Scout</p>
+    <h2 id="closing-title">What will you ask first?</h2>
+    <p>Start with something you want to buy or somewhere you’d like to go.</p>
+    <!--STATUS-->
+  </section>
+</div>
+</main>
+
+  <footer class="wrap site-foot">
+    <div class="foot-links">
+      <strong>Scout</strong>
+      <a href="https://github.com/watchcat/scout">Open source on GitHub</a>
     </div>
     <label class="theme-control" for="theme-select">
       Theme
@@ -315,314 +450,6 @@
         <option value="black">Black</option>
       </select>
     </label>
-  </div>
-  <h1>Finds the actual cheapest —<br><em>and shows you the arithmetic.</em></h1>
-  <p class="lede">
-    Ask any chat model for the cheapest detergent and it will answer confidently, invent
-    a product link, and compare a three-pack against a single bottle. Scout opens the
-    pages, reads the real prices, and does the maths in Rust.
-  </p>
-
-  <div class="board">
-    <p class="row hdr"><span>price</span><span>shipping</span><span></span><span>per wash</span><span>shop</span></p>
-    <p class="row win"><span>€18.49</span><span>+ €0.00</span><span class="to" aria-hidden="true">→</span><span class="unit">€0.31</span><span class="shop">bol.com <span class="size">60 washes</span></span></p>
-    <p class="row"><span>€12.95</span><span>+ <span class="ship">€4.95</span></span><span class="to" aria-hidden="true">→</span><span>€0.45</span><span class="shop">123schoon.nl <span class="size">40 washes</span></span></p>
-    <p class="row"><span>€15.17</span><span>+ <span class="ship">€16.98</span></span><span class="to" aria-hidden="true">→</span><span>€0.53</span><span class="shop">marktplaats.nl <span class="size">60 washes</span></span></p>
-  </div>
-  <p class="caption">
-    The cheapest sticker price is the worst deal of the three. Scout compares
-    <b>landed cost</b> — item plus shipping — and then the price per wash, because a
-    bigger bottle is only cheaper if it is actually cheaper per wash.
-  </p>
-
-<!--STATUS-->
-</header>
-
-<section class="part" aria-labelledby="shopping-title">
-  <div class="feature-head">
-    <p class="kicker">Part one · Shopping</p>
-    <h2 class="feature-title" id="shopping-title">Opens the page. Reads the price. Does the sum.</h2>
-    <p>
-      Scout searches two engines in your languages, opens what it finds, and takes each price
-      from the page's own data. Then it ranks the offers on what they cost delivered, and can
-      keep an eye on one for you.
-    </p>
-  </div>
-</section>
-
-<section>
-  <h2>How it finds the cheapest</h2>
-  <div class="cols">
-    <div>
-      <h3>Landed cost, not sticker</h3>
-      <p>€15.17 with €16.98 shipping loses to €35.25 delivered. Offers that don't state
-         shipping still compete, but their prices are labelled item-only.</p>
-    </div>
-    <div>
-      <h3>Price per unit</h3>
-      <p>Per wash, per litre, per 100g. A three-pack and a single bottle are only
-         comparable once they're in the same units, and that division happens in Rust.</p>
-    </div>
-    <div>
-      <h3>Numbers off the page</h3>
-      <p>Prices come from the page's structured data for the exact URL opened — never
-         from page text, where a “related items” strip becomes your quote.</p>
-    </div>
-  </div>
-</section>
-
-<section aria-labelledby="after-title">
-  <h2 id="after-title">After the first answer</h2>
-  <p class="chat">“tell me when it is under €300”</p>
-  <div class="cols">
-    <div>
-      <h3>A price watch</h3>
-      <p>Scout reads the page's own price there and then and says what it read. After that it
-         reads the page once a day, with no model in the loop, and sends exactly one message:
-         when the price is at or under what you named.</p>
-    </div>
-    <div>
-      <h3>Delivery, from the shop's own page</h3>
-      <p>When an offer states no shipping cost, Scout finds the shop's page about delivery and
-         reads what it charges for your country. Every amount it takes must be written
-         there.</p>
-    </div>
-    <div>
-      <h3>A price behind a choice</h3>
-      <p>Some pages show a size's price only once it is chosen. Scout can open such a page in a
-         browser, choose the variant and read what the page then shows. It signs in nowhere and
-         puts nothing in a basket. The admins are trying this first.</p>
-    </div>
-  </div>
-</section>
-
-<section>
-  <h2>Your shops, not just the ones that rank</h2>
-  <p class="chat">“always check 123schoon.nl for cleaning products”</p>
-  <p style="margin:0 0 18px; max-width:44em">
-    Small shops never rank organically, even under their product's exact name. Tell Scout
-    once which shops you trust and for what, and it queries them directly with a
-    <code>site:</code> search on every relevant question — scoped by category, so a
-    cleaning-products shop isn't consulted about a laptop.
-  </p>
-  <p style="margin:0; max-width:44em">
-    The same goes for the rest of your profile: delivery country, sizes, languages. Scout
-    searches in your languages as well as English in one call, because
-    <em>“laundry detergent”</em> finds nothing on a Dutch shop and <em>“wasmiddel”</em> does.
-  </p>
-</section>
-
-<section>
-  <h2>Where the listings come from</h2>
-
-  <div class="src">
-    <div class="who">eBay<span class="tag official">Official API</span></div>
-    <p>The eBay Browse API, with developer credentials and OAuth. Current prices and
-       stock straight from eBay, no page reading involved. Needs your own key —
-       without one, eBay results still arrive through ordinary search.</p>
-  </div>
-
-  <div class="src">
-    <div class="who">Marktplaats<span class="tag unofficial">Unofficial feed</span></div>
-    <p>The same JSON endpoint marktplaats.nl's own front end calls to fill its results
-       page. Not scraping rendered HTML, but not a public API either: it can change
-       shape without warning, and when it does Scout falls back to normal search rather
-       than reporting nothing. Sold and deleted listings are filtered out.</p>
-  </div>
-
-  <div class="src">
-    <div class="who">bol.com<span class="tag official">Official API</span></div>
-    <p>The Catalog API, if you have an approved affiliate account — and they do reject
-       applications. Optional, like the rest.</p>
-  </div>
-
-  <div class="src">
-    <div class="who">Everywhere else<span class="tag read">Read and verified</span></div>
-    <p>Found by search, then opened and read. Pages that block a plain HTTP client get
-       re-opened in headless Chrome, which clears the challenge shops put in front of
-       them. When a page can't be verified, Scout says so rather than guessing.</p>
-  </div>
-</section>
-
-<section>
-  <h2>Every row here was a real bug</h2>
-  <table>
-    <tr>
-      <td class="bad"><b>Four Amazon links, all fabricated.</b> An invented product URL
-        looks perfectly real and always 404s.</td>
-      <td class="good"><b>Every link is probed before sending.</b> Dead ones trigger a
-        correction turn, then get struck from the text.</td>
-    </tr>
-    <tr>
-      <td class="bad"><b>€640 for a €6.48 bottle of cola.</b> The shop published the price
-        twice — once in euros, once in cents — and we picked the wrong one.</td>
-      <td class="good"><b>A price with decimals beats a bare integer</b>, and anything
-        exactly 100× the page's other price is corrected.</td>
-    </tr>
-    <tr>
-      <td class="bad"><b>Recommended something marked “out of stock”.</b> The page returns
-        HTTP 200, so nothing looked wrong.</td>
-      <td class="good"><b>Stock comes from the page's markup, not its prose</b> — that
-        page said “unavailable” once and “add to basket” seven times.</td>
-    </tr>
-  </table>
-</section>
-
-<section class="trip-feature" aria-labelledby="trip-feature-title">
-  <div class="feature-head">
-    <p class="kicker">Part two · Trips</p>
-    <h2 class="feature-title" id="trip-feature-title">See the whole route. Make the choice.</h2>
-    <p>
-      The route across the top, then a row for every day of the trip: what happens on it,
-      what you are still to book, and which days have nothing on them yet. Flights, hotels,
-      museums and trains stand in one list in date order, each marked held or still to book,
-      and a leg that lands the next morning appears on both days rather than looking
-      instantaneous. Press anything in the day rows to jump to it. Download the whole plan
-      as a print-ready PDF when you want it away from the screen.
-    </p>
-  </div>
-  <picture class="trip-shot">
-    <source media="(max-width:680px)" srcset="/assets/trips-mobile.webp"
-            width="390" height="844">
-    <img src="/assets/trips-desktop.webp" width="1360" height="960" loading="lazy"
-         decoding="async"
-         alt="Scout trip planner: a Hong Kong trip with the route across the top, a row for each day showing flights, a hotel and activities, two of them still to book, and a booking address in the sidebar">
-  </picture>
-  <p class="caption">
-    A saved price is labelled by its source and age. Before booking, ask Scout to refresh
-    live fares; the plan stays durable while short-lived offers do not.
-  </p>
-  <p class="caption">
-    On Telegram, the same page opens as a Mini App: a <strong>Trips</strong> button beside the
-    input, and an <strong>Open trip</strong> button under any reply in which Scout changed one.
-    It is the website's own page inside the app, signed in by Telegram, with the chat left out
-    because the bot is the chat.
-  </p>
-  <div class="feature-proof">
-    <div>
-      <strong>A row for every day</strong>
-      <p>Including the ones with nothing on them, which is the thing a plan usually hides.</p>
-    </div>
-    <div>
-      <strong>Held, or still to book</strong>
-      <p>Said on every item in a word, not a colour, and the same on the printed plan.</p>
-    </div>
-    <div>
-      <strong>Connections recalculate</strong>
-      <p>Choose another flight and tight, impossible or airport-change joins are flagged.</p>
-    </div>
-  </div>
-</section>
-
-<section aria-labelledby="flights-title">
-  <h2 id="flights-title">Flights, priced like detergent</h2>
-  <p class="chat">AMS 20:15 15.09 ✈ PVG 3h 20m ✈ HKG 20:35 16.09</p>
-  <div class="cols">
-    <div>
-      <h3>Bookable, or only a “from”</h3>
-      <p>Every fare says where it came from and whether you can pay it. An approximate fare
-         that undercuts one you could book is called out, not merged in.</p>
-    </div>
-    <div>
-      <h3>Where you change, and how long</h3>
-      <p>Each connection and its wait, with a warning when it moves you between airports or
-         the trip is two separate tickets.</p>
-    </div>
-    <div>
-      <h3>Three days either side</h3>
-      <p>One question prices the days around yours and reports the cheapest fare on each.
-         The times in the answer are copied from the search, never retyped.</p>
-    </div>
-  </div>
-</section>
-
-<section>
-  <div class="aside">
-    <h3>A plan stays a plan</h3>
-    <p>
-      Live offers expire in minutes; an itinerary should not. Scout stores the route and
-      the flight you chose, then searches again when you finalise. It never quietly turns
-      Tuesday's fare into today's promise or substitutes a different flight because yours
-      disappeared.
-    </p>
-  </div>
-</section>
-
-<section aria-labelledby="inbox-title">
-  <h2 id="inbox-title">A booking address of your own</h2>
-  <p class="chat">sasha@goodscout.fyi</p>
-  <p style="margin:0 0 18px; max-width:44em">
-    Give it to the hotel at checkout, or forward the confirmation yourself. Every message is
-    forwarded to your real inbox first — nothing is ever only in Scout — unless it arrives from
-    your own address, which you already hold a copy of. Then it is read into a pending row on
-    the trip whose dates it overlaps. The row waits there until you press Add.
-  </p>
-  <div class="cols">
-    <div>
-      <h3>Nothing moves on its own</h3>
-      <p>A confirmation becomes a row you can see and refuse. Mail never edits an itinerary,
-         and a misread one costs you a click rather than a booking.</p>
-    </div>
-    <div>
-      <h3>The email meets no tools</h3>
-      <p>It reaches exactly one model call, built without a single tool, that answers with
-         fields. An instruction hidden in a booking has nothing to act on.</p>
-    </div>
-    <div>
-      <h3>The ticket comes with it</h3>
-      <p>Attachments are kept and PDFs read for their text, so the booking arrives with its
-         confirmation code and the ticket already on it.</p>
-    </div>
-  </div>
-</section>
-
-<section aria-labelledby="shared-title">
-  <h2 id="shared-title">Trips you plan together</h2>
-  <p class="chat">lisbon-4f9qa@goodscout.fyi</p>
-  <p style="margin:0 0 18px; max-width:44em">
-    Share a trip by link — from the People line under its title, or from inside Telegram — and
-    whoever opens it is on the trip, with or without an account yet: the join page signs them
-    in by email or Telegram and brings them back to it. Everyone on a trip edits it as you do,
-    the trip has an email address of its own, and every item says who added it.
-  </p>
-  <div class="cols">
-    <div>
-      <h3>One link, ten people, two weeks</h3>
-      <p>The link is the invitation. It admits at most ten new people and lasts fourteen days;
-         replace it or turn it off whenever you like, and take someone off the trip.</p>
-    </div>
-    <div>
-      <h3>The trip's own address</h3>
-      <p>Drawn from the trip's name, or one you choose. Give it to the hotel and the confirmation
-         is filed on the trip for everyone, forwarded to each person once, and announced on each
-         phone with Add and Ignore.</p>
-    </div>
-    <div>
-      <h3>Who added what</h3>
-      <p>“Added by Masha, via Scout” on the page and on the printed plan. The owner alone deletes
-         the trip or changes its address — and can hand it to someone else and stay on as an
-         editor.</p>
-    </div>
-  </div>
-</section>
-
-<section aria-labelledby="day-title">
-  <h2 id="day-title">On the day</h2>
-  <p style="margin:0; max-width:44em">
-    Send the bot your location on a trip day and it answers with what is next, nearest first:
-    how far, how long on foot, a map link. Share a live location and it says once, as you come
-    within 500 m of a place on today's plan, that you are there. A PDF ticket sent to the bot
-    is read onto the trip the same way a mailed one is.
-  </p>
-</section>
-
-<footer>
-  <a href="https://github.com/watchcat/scout">Source on GitHub</a>
-  <a href="https://github.com/watchcat/scout#what-the-shopping-part-cannot-do">What shopping cannot do</a>
-  <a href="https://github.com/watchcat/scout#what-the-trips-part-cannot-do">What trips cannot do</a>
-  <span>Built in Rust with teloxide, rig and DuckDB.</span>
-</footer>
-
-</div>
+  </footer>
 </body>
 </html>

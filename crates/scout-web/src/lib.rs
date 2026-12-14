@@ -643,9 +643,10 @@ async fn airports_json() -> impl IntoResponse {
       (header::CACHE_CONTROL, "public, max-age=86400")], TABLE)
 }
 
-/// Landing page media is embedded and routed explicitly. It needs neither a
+/// Landing page resources are embedded and routed explicitly. They need neither a
 /// filesystem mount nor a third-party request when someone visits the page.
 const LANDING_ASSETS: &[(&str, &str, &[u8])] = &[
+    ("/llms.txt", "text/plain; charset=utf-8", include_bytes!("assets/llms.txt")),
     ("/assets/trips-desktop.webp", "image/webp", include_bytes!("assets/trips-desktop.webp")),
     ("/assets/trips-mobile.webp", "image/webp", include_bytes!("assets/trips-mobile.webp")),
     ("/assets/scout-hero.webp", "image/webp", include_bytes!("assets/scout-hero.webp")),
@@ -1446,6 +1447,26 @@ mod tests {
             .oneshot(Request::builder().uri("/wp-login.php").body(Body::empty()).unwrap())
             .await.unwrap();
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn the_homepage_describes_itself_with_a_public_llms_txt() {
+        let cache = crate::cache::AdmissionCache::new(scout_core::core::Admission::Full);
+        let app = router(cache, None, None, None);
+
+        let home = app.clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await.unwrap();
+        assert_eq!(home.status(), StatusCode::OK);
+        assert!(body_of(home).await.contains(r#"<link rel="describedby" href="/llms.txt">"#));
+
+        let file = app
+            .oneshot(Request::builder().uri("/llms.txt").body(Body::empty()).unwrap())
+            .await.unwrap();
+        assert_eq!(file.status(), StatusCode::OK);
+        assert_eq!(file.headers()["content-type"], "text/plain; charset=utf-8");
+        assert_eq!(file.headers()["cache-control"], "public, max-age=86400");
+        assert_eq!(body_of(file).await, include_str!("assets/llms.txt"));
     }
 
     #[test]

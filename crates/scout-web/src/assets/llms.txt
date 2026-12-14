@@ -1,0 +1,14 @@
+# Scout
+
+> Scout is an AI shopping assistant and trip planner at https://goodscout.fyi/. It works in the browser and through a Telegram bot. The trip planner also opens as a Telegram Mini App.
+
+**Shopping:** Scout searches local shops and second-hand marketplaces. It links to source listings and compares prices including delivery and cost per unit when the data is available. It flags unverified prices and missing shipping costs. Coverage is strongest in the Netherlands and elsewhere in Europe. Price watches check daily and send alerts on Telegram.
+
+**Trip planning:** Scout compares flights by fare, layovers, and baggage. It distinguishes bookable fares from estimates and builds shareable day-by-day itineraries. Users can add stays and train bookings or review and import details from confirmations and PDF tickets.
+
+**Access and limits:** Scout does not buy products or book travel. Users buy or book directly with the seller or travel provider. Hosted access opens in invite rounds. The homepage shows current availability.
+
+## Official sources
+
+- [Scout homepage](https://goodscout.fyi/): Product overview, examples, and current access options.
+- [Scout on GitHub](https://github.com/watchcat/scout): Open-source code, feature documentation, and self-hosting instructions.

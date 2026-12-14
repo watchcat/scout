@@ -190,11 +190,12 @@ fn router(cache: AdmissionCache, auth: Option<AuthState>, inbound: Option<inboun
         .route("/icon.svg", get(icon))
         .route("/theme.js", get(theme_js))
         .route("/airports.json", get(airports_json))
-        .route("/assets/trips-desktop.webp", get(trips_desktop))
-        .route("/assets/trips-mobile.webp", get(trips_mobile))
         .route("/robots.txt", get(robots))
         .route("/sitemap.xml", get(sitemap))
         .with_state(Public { cache, session_key, unhealthy });
+    for &(path, mime, bytes) in LANDING_ASSETS {
+        public = public.route(path, get(move || async move { asset(mime, bytes) }));
+    }
     // On the public side, not the signed-in one: Resend posts here with no
     // cookie, no `Origin` and no form token, so the CSRF layer would turn
     // it away and the security headers would be sent to nobody. It has
@@ -642,19 +643,24 @@ async fn airports_json() -> impl IntoResponse {
       (header::CACHE_CONTROL, "public, max-age=86400")], TABLE)
 }
 
-/// Product screenshots used by the landing page and README. They are renders
-/// of the real client against deterministic example data, not hand-drawn
-/// mockups, and stay public because the landing page is public.
-async fn trips_desktop() -> impl IntoResponse {
-    const IMAGE: &[u8] = include_bytes!("assets/trips-desktop.webp");
-    ([(header::CONTENT_TYPE, "image/webp"),
-      (header::CACHE_CONTROL, "public, max-age=86400")], IMAGE)
-}
+/// Landing page media is embedded and routed explicitly. It needs neither a
+/// filesystem mount nor a third-party request when someone visits the page.
+const LANDING_ASSETS: &[(&str, &str, &[u8])] = &[
+    ("/assets/trips-desktop.webp", "image/webp", include_bytes!("assets/trips-desktop.webp")),
+    ("/assets/trips-mobile.webp", "image/webp", include_bytes!("assets/trips-mobile.webp")),
+    ("/assets/scout-hero.webp", "image/webp", include_bytes!("assets/scout-hero.webp")),
+    ("/assets/scout-hero-small.webp", "image/webp", include_bytes!("assets/scout-hero-small.webp")),
+    ("/assets/scout-shopping.webp", "image/webp", include_bytes!("assets/scout-shopping.webp")),
+    ("/assets/scout-trips.webp", "image/webp", include_bytes!("assets/scout-trips.webp")),
+    ("/assets/scout-social.jpg", "image/jpeg", include_bytes!("assets/scout-social.jpg")),
+    ("/assets/fraunces-600.woff2", "font/woff2", include_bytes!("assets/fraunces-600.woff2")),
+    ("/assets/fraunces-600-italic.woff2", "font/woff2", include_bytes!("assets/fraunces-600-italic.woff2")),
+    ("/assets/fraunces-OFL.txt", "text/plain; charset=utf-8", include_bytes!("assets/fraunces-OFL.txt")),
+];
 
-async fn trips_mobile() -> impl IntoResponse {
-    const IMAGE: &[u8] = include_bytes!("assets/trips-mobile.webp");
-    ([(header::CONTENT_TYPE, "image/webp"),
-      (header::CACHE_CONTROL, "public, max-age=86400")], IMAGE)
+fn asset(mime: &'static str, bytes: &'static [u8]) -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, mime),
+      (header::CACHE_CONTROL, "public, max-age=86400")], bytes)
 }
 
 /// Serves until the process ends.
@@ -1414,13 +1420,26 @@ mod tests {
         let table: serde_json::Value = serde_json::from_str(&body_of(airports).await).unwrap();
         assert_eq!(table["airports"]["VIE"][0], "Vienna International Airport");
 
-        for path in ["/assets/trips-desktop.webp", "/assets/trips-mobile.webp"] {
-            let shot = app.clone()
+        for (path, mime) in [
+            ("/assets/trips-desktop.webp", "image/webp"),
+            ("/assets/trips-mobile.webp", "image/webp"),
+            ("/assets/scout-hero.webp", "image/webp"),
+            ("/assets/scout-hero-small.webp", "image/webp"),
+            ("/assets/scout-shopping.webp", "image/webp"),
+            ("/assets/scout-trips.webp", "image/webp"),
+            ("/assets/scout-social.jpg", "image/jpeg"),
+            ("/assets/fraunces-600.woff2", "font/woff2"),
+            ("/assets/fraunces-600-italic.woff2", "font/woff2"),
+            ("/assets/fraunces-OFL.txt", "text/plain; charset=utf-8"),
+        ] {
+            let media = app.clone()
                 .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
                 .await.unwrap();
-            assert_eq!(shot.status(), StatusCode::OK, "{path}");
-            assert_eq!(shot.headers()["content-type"], "image/webp", "{path}");
-            assert_eq!(shot.headers()["cache-control"], "public, max-age=86400", "{path}");
+            assert_eq!(media.status(), StatusCode::OK, "{path}");
+            assert_eq!(media.headers()["content-type"], mime, "{path}");
+            assert_eq!(media.headers()["cache-control"], "public, max-age=86400", "{path}");
+            let bytes = axum::body::to_bytes(media.into_body(), 512_000).await.unwrap();
+            assert!(!bytes.is_empty(), "{path} is empty");
         }
 
         let missing = app

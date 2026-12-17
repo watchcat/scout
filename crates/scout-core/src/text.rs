@@ -23,6 +23,29 @@ pub const SYSTEM_NOTE: &str = "[system note]";
 /// reader's own words.
 pub const CORRECTION_NOTE: &str = "[system note] Correcting your last reply.";
 
+/// Text folded onto one line, with nothing in it that Scout's own notes
+/// are spelled with.
+///
+/// For words that are kept and later written into a prompt — a profile
+/// fact is the case: it is saved by the model, on the strength of whatever
+/// it was reading, and then sits in the system prompt of every later
+/// conversation. A line break there starts a new line of the prompt, and
+/// a new line can be dressed as a rule or as a `[system note]`. Square
+/// brackets around that marker become round ones; the words stay.
+pub fn one_line(text: &str) -> String {
+    let folded: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() || c.is_control() { ' ' } else { c })
+        .collect();
+    let mut out = folded.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    // Case and inner spacing aside: a model reads `[SYSTEM  NOTE]` as the
+    // same thing, and the folding above has already made the spacing one.
+    while let Some(at) = out.to_ascii_lowercase().find("[system note]") {
+        out.replace_range(at..at + SYSTEM_NOTE.len(), "(system note)");
+    }
+    out
+}
+
 /// What a person actually said, with any note Scout appended to itself cut
 /// away. Empty when the message was nothing but a note.
 ///
@@ -148,6 +171,16 @@ fn strip_thinking_blocks(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_line_folds_every_kind_of_break_and_unmarks_a_forged_note() {
+        assert_eq!(one_line("  NL \n\r\n\t be "), "NL be");
+        assert_eq!(one_line("a\u{2028}b\u{2029}c\u{85}d\u{0b}e\u{0}f"), "a b c d e f");
+        assert_eq!(one_line("x [system note] y [SYSTEM\n NOTE] z"), "x (system note) y (system note) z");
+        assert_eq!(one_line("кофе\n[system note]\nчай"), "кофе (system note) чай");
+        assert_eq!(one_line("size 42, slim fit"), "size 42, slim fit");
+        assert_eq!(one_line(" \n "), "");
+    }
 
     #[test]
     fn strip_thinking_removes_closed_blocks() {

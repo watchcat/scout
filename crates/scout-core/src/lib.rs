@@ -6,6 +6,8 @@
 
 mod agent;
 mod flights;
+#[cfg(test)]
+mod injection;
 mod llm;
 mod observer;
 mod shops;

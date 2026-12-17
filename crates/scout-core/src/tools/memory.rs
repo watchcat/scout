@@ -53,7 +53,9 @@ impl Tool for RememberFactTool {
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
         let key = normalize_key(&args.key);
-        let value = args.value.trim().to_string();
+        // Folded before it is kept, and again where it is read into the
+        // prompt (`preamble_with_profile`): see `text::one_line`.
+        let value = crate::text::one_line(&args.value);
         if key.is_empty() || value.is_empty() {
             return Err(StoreToolError("key and value must be non-empty".to_string()));
         }

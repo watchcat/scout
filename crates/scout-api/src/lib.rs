@@ -272,6 +272,30 @@ pub struct Thread {
     pub current: bool,
 }
 
+/// One public link to a copy of a conversation, as its author's list
+/// shows it. The copy itself is `SharedPage`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SharedThread {
+    /// 22 base64url characters. The address is `/s/{token}`.
+    pub token: String,
+    /// The thread's title when it was shared.
+    pub title: Option<String>,
+    /// RFC 3339, UTC.
+    pub created_at: String,
+    /// How many turns the copy holds.
+    pub turns: usize,
+}
+
+/// What a public link shows: a conversation as it stood when it was
+/// shared. Names nobody, and no turn in it names a run.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SharedPage {
+    pub title: Option<String>,
+    /// RFC 3339, UTC.
+    pub created_at: String,
+    pub turns: Vec<Turn>,
+}
+
 /// A booking read out of a forwarded email, waiting on the Trips tab.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Arrival {
@@ -486,6 +510,37 @@ mod tests {
         assert_eq!(json["pinned"], true);
         assert_eq!(json["updated_at"], "2026-09-05T10:00:00Z");
         assert_eq!(json["current"], false);
+    }
+
+    #[test]
+    fn a_shared_page_carries_turns_and_no_run() {
+        let page = SharedPage {
+            title: Some("cheapest beans".to_string()),
+            created_at: "2026-12-17T10:00:00Z".to_string(),
+            turns: vec![
+                Turn { role: Role::You, text: "beans?".to_string(), run_id: None },
+                Turn { role: Role::Scout, text: "three brands".to_string(), run_id: None },
+            ],
+        };
+        let json = serde_json::to_string(&page).unwrap();
+        assert!(!json.contains("run_id"), "a public copy named a run: {json}");
+        assert!(json.contains(r#""role":"You""#), "got: {json}");
+        let back: SharedPage = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, page);
+    }
+
+    #[test]
+    fn a_shared_thread_serialises_with_the_names_a_list_reads() {
+        let s = SharedThread {
+            token: "AAAAAAAAAAAAAAAAAAAAAA".to_string(),
+            title: None,
+            created_at: "2026-12-17T10:00:00Z".to_string(),
+            turns: 2,
+        };
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["token"], "AAAAAAAAAAAAAAAAAAAAAA");
+        assert!(json["title"].is_null());
+        assert_eq!(json["turns"], 2);
     }
 
     #[test]

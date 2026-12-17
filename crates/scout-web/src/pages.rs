@@ -865,6 +865,75 @@ mod tests {
         assert!(!shared_dead().contains("class=\"about\""));
     }
 
+    // What follows renders each page with hostile words and with harmless
+    // ones and holds the two against each other; see `markup_check`.
+
+    #[test]
+    fn no_title_and_no_turn_of_a_shared_page_becomes_markup() {
+        use crate::markup_check::{foreign_tags, HOSTILE};
+        let harmless = shared_thread(
+            Some("beans"),
+            "17 December 2026",
+            &[SharedTurn { scout: false, text: "beans?" }, SharedTurn { scout: true, text: "at https://example.com/beans" }],
+        );
+        for words in HOSTILE {
+            for (what, html) in [
+                ("title", shared_thread(Some(words), "17 December 2026", &turns())),
+                ("your turn", shared_thread(None, "", &[SharedTurn { scout: false, text: words }])),
+                ("Scout's turn", shared_thread(None, "", &[SharedTurn { scout: true, text: words }])),
+                // A date is ours, but it is escaped as if it were not.
+                ("date", shared_thread(None, words, &turns())),
+            ] {
+                let foreign = foreign_tags(&html, &harmless);
+                assert!(foreign.is_empty(), "{words:?} as the {what} wrote {foreign:?}");
+                assert_eq!(html.matches("<ol class=\"turns\">").count(), 1, "{words:?} as the {what} repeated the page");
+            }
+        }
+    }
+
+    #[test]
+    fn words_that_were_already_escaped_are_shown_as_they_were_typed() {
+        // Escaped once more, not taken for markup that is already safe:
+        // whoever wrote `&lt;` meant those four characters.
+        let html = shared_thread(Some("&lt;b&gt;"), "", &[SharedTurn { scout: true, text: "&lt;script&gt; &amp; &#60;" }]);
+        assert!(html.contains("<h1>&amp;lt;b&amp;gt;</h1>"));
+        assert!(html.contains("&amp;lt;script&amp;gt; &amp;amp; &amp;#60;"));
+    }
+
+    #[test]
+    fn nothing_on_the_account_page_about_a_shared_link_becomes_markup() {
+        use crate::markup_check::{foreign_tags, HOSTILE};
+        let page = |title: &'static str, token: &'static str, on: &'static str, base: &'static str| {
+            let shared = [SharedRow { token, title: Some(title), shared_on: on, turns: 2 }];
+            account(&Account {
+                member: true,
+                kinds: &["email".to_string()],
+                chat_url: None,
+                widget: None,
+                csrf: "t",
+                note: None,
+                base_url: base,
+                shared: &shared,
+            })
+        };
+        let harmless = page("beans", "AAAAAAAAAAAAAAAAAAAAAA", "17 December 2026", "https://example.com");
+        for words in HOSTILE {
+            // The title is somebody's words, and goes into an attribute as
+            // well as into text. The token and the address are ours and are
+            // checked before they get here; the page escapes them anyway,
+            // and that is what is held to here.
+            for (what, html) in [
+                ("title", page(words, "AAAAAAAAAAAAAAAAAAAAAA", "17 December 2026", "https://example.com")),
+                ("token", page("beans", words, "17 December 2026", "https://example.com")),
+                ("date", page("beans", "AAAAAAAAAAAAAAAAAAAAAA", words, "https://example.com")),
+            ] {
+                let foreign = foreign_tags(&html, &harmless);
+                assert!(foreign.is_empty(), "{words:?} as the {what} wrote {foreign:?}");
+                assert_eq!(html.matches("action=\"/account/shared/off\"").count(), 1, "{words:?} as the {what} added a form");
+            }
+        }
+    }
+
     #[test]
     fn a_shared_page_keeps_crawlers_out_and_an_unfurl_says_nothing_of_what_was_said() {
         let html = shared_thread(Some("my private question"), "17 December 2026", &turns());

@@ -68,5 +68,45 @@
     "name": "other schemes are left as text",
     "in": "javascript:alert(1) ftp://example.com",
     "out": "javascript:alert(1) ftp://example.com"
+  },
+  {
+    "name": "a quote ends the address, so what follows it is text and not an attribute",
+    "in": "https://x.example/\"onmouseover=\"alert(1)",
+    "out": "<a href=\"https://x.example/\" rel=\"noopener noreferrer\" target=\"_blank\">https://x.example/</a>\"onmouseover=\"alert(1)"
+  },
+  {
+    "name": "a single quote stays inside the double-quoted href and closes nothing",
+    "in": "https://x.example/'onmouseover='alert(1)",
+    "out": "<a href=\"https://x.example/'onmouseover='alert(1\" rel=\"noopener noreferrer\" target=\"_blank\">https://x.example/'onmouseover='alert(1</a>)"
+  },
+  {
+    "name": "a space ends the address before an attribute can be written after it",
+    "in": "https://x.example/ onmouseover=alert(1)",
+    "out": "<a href=\"https://x.example/\" rel=\"noopener noreferrer\" target=\"_blank\">https://x.example/</a> onmouseover=alert(1)"
+  },
+  {
+    "name": "a tab ends it too",
+    "in": "https://x.example/\tonmouseover=alert(1)",
+    "out": "<a href=\"https://x.example/\" rel=\"noopener noreferrer\" target=\"_blank\">https://x.example/</a>\tonmouseover=alert(1)"
+  },
+  {
+    "name": "escaped markup after an address stays escaped, inside the link and after it",
+    "in": "https://x.example/&lt;script&gt;alert(1)&lt;/script&gt;",
+    "out": "<a href=\"https://x.example/&lt;script&gt;alert(1)&lt;/script&gt\" rel=\"noopener noreferrer\" target=\"_blank\">https://x.example/&lt;script&gt;alert(1)&lt;/script&gt</a>;"
+  },
+  {
+    "name": "a scheme followed by a quote is not an address",
+    "in": "http://\"&gt;&lt;img src=x onerror=alert(1)&gt;",
+    "out": "http://\"&gt;&lt;img src=x onerror=alert(1)&gt;"
+  },
+  {
+    "name": "schemes that run are never linked, however they are dressed",
+    "in": "JAVASCRIPT:alert(1) data:text/html,x vbscript:x java\tscript:alert(1)",
+    "out": "JAVASCRIPT:alert(1) data:text/html,x vbscript:x java\tscript:alert(1)"
+  },
+  {
+    "name": "an address inside one that runs is linked as itself and the rest is text",
+    "in": "javascript:location='https://x.example/a'",
+    "out": "javascript:location='<a href=\"https://x.example/a\" rel=\"noopener noreferrer\" target=\"_blank\">https://x.example/a</a>'"
   }
 ]

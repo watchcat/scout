@@ -74,14 +74,20 @@ fn page_in(store: &Store, token: &str) -> anyhow::Result<Option<SharedPage>> {
 }
 
 fn list_in(store: &Store, account_id: i64) -> anyhow::Result<Vec<SharedThread>> {
-    store
+    Ok(store
         .shared_threads_of(account_id)?
         .into_iter()
         .map(|row| {
-            let turns = turns_in(&row)?.len();
-            Ok(summary(row, turns))
+            // Listed all the same, with no turns to count: the list is
+            // where a link is turned off, and a copy that cannot be read
+            // is one its author may well want gone.
+            let turns = turns_in(&row).map(|t| t.len()).unwrap_or_else(|e| {
+                tracing::error!(error = %e, "a shared copy is listed without its turns");
+                0
+            });
+            summary(row, turns)
         })
-        .collect()
+        .collect())
 }
 
 /// A link to the thread as it stands now. `fresh` is from `fresh_token`.
@@ -164,6 +170,76 @@ mod tests {
         assert!(page.turns.iter().all(|t| t.run_id.is_none()));
         let stored = s.shared_thread(&token(1)).unwrap().unwrap().turns;
         assert!(!stored.contains("run_id") && !stored.contains("reasoning"), "stored: {stored}");
+    }
+
+    fn a_tool_call(id: &str) -> LlmMessage {
+        LlmMessage::Assistant {
+            id: None,
+            content: rig::OneOrMany::one(rig::message::AssistantContent::ToolCall(rig::message::ToolCall::new(
+                id.to_string(),
+                rig::message::ToolFunction { name: "web_search".to_string(), arguments: serde_json::json!({"q": "TOOLARGS"}) },
+            ))),
+        }
+    }
+
+    fn a_tool_result(id: &str) -> LlmMessage {
+        LlmMessage::User {
+            content: rig::OneOrMany::one(rig::message::UserContent::ToolResult(rig::message::ToolResult {
+                id: id.to_string(),
+                call_id: None,
+                content: rig::OneOrMany::one(rig::message::ToolResultContent::text("TOOLOUT from a mailbox")),
+            })),
+        }
+    }
+
+    #[test]
+    fn nothing_but_what_was_said_is_in_the_copy() {
+        // Everything a stored thread holds that a stranger must not read,
+        // in one history: the run, a tool's call and what it returned, an
+        // answer that was replaced, the note that replaced it, and the
+        // model's thinking.
+        let (s, _d) = test_store();
+        let me = s.account_for_telegram(1).unwrap();
+        let id = s.start_conversation(me, "direct").unwrap();
+        crate::session::append_history(
+            &s,
+            id,
+            Some(4141),
+            &[
+                LlmMessage::user("cheapest beans"),
+                a_tool_call("c1"),
+                a_tool_result("c1"),
+                LlmMessage::assistant("SUPERSEDED at https://dead.example/404"),
+                LlmMessage::user(crate::links::repair_prompt(&["https://dead.example/404".to_string()])),
+                LlmMessage::assistant("PRIVATE reasoning</think>EUR 3 at bol.com"),
+            ],
+        )
+        .unwrap();
+        // The thread itself names the run. Without this the assertions
+        // below would hold of a copy that dropped nothing.
+        let own = crate::session::transcript_of(&s, id).unwrap();
+        assert!(own.iter().any(|t| t.run_id == Some(4141)), "the fixture has no run to drop: {own:?}");
+
+        assert!(matches!(share_in(&s, me, id, &token(1)).unwrap(), Shared::Made(_)));
+        let stored = s.shared_thread(&token(1)).unwrap().unwrap().turns;
+        for leak in ["run_id", "4141", "web_search", "TOOLARGS", "TOOLOUT", "SUPERSEDED", "dead.example", "system note", "PRIVATE"] {
+            assert!(!stored.contains(leak), "{leak:?} is in the public copy: {stored}");
+        }
+        let page = page_in(&s, &token(1)).unwrap().unwrap();
+        let said: Vec<&str> = page.turns.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(said, vec!["cheapest beans", "EUR 3 at bol.com"]);
+    }
+
+    #[test]
+    fn a_copy_that_will_not_parse_is_still_listed_so_it_can_be_turned_off() {
+        let (s, _d) = test_store();
+        let me = s.account_for_telegram(1).unwrap();
+        let id = thread(&s, me, "direct");
+        share_in(&s, me, id, &token(1)).unwrap();
+        s.insert_shared_thread(me, id, &token(2), None, "not json", 50).unwrap();
+        let mut listed: Vec<(String, usize)> = list_in(&s, me).unwrap().into_iter().map(|l| (l.token, l.turns)).collect();
+        listed.sort();
+        assert_eq!(listed, vec![(token(1), 2), (token(2), 0)]);
     }
 
     #[test]

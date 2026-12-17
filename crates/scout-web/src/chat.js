@@ -4805,7 +4805,15 @@ function start() {
       showNotice(shareFailure(res.status, await res.text().catch(() => '')))
       return
     }
-    const { url } = await res.json()
+    let url
+    try {
+      url = (await res.json()).url
+    } catch {
+      // Made, but the answer did not read: it is on the account page.
+      showNotice('The link was made. Find it on your account page.')
+      await refreshThreads()
+      return
+    }
     try {
       await navigator.clipboard.writeText(url)
       showNotice(`Link copied: ${url}`)

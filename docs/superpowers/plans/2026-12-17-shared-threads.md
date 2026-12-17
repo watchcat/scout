@@ -27,6 +27,8 @@
 | `GET /account/shared` (JSON) and `POST /account/shared/{token}/off` | The account page renders the list itself; turning off is a form, `POST /account/shared/off`, with `token` and `csrf` fields, answered 303 to `/account` | The account page is server-rendered forms with no script. A JSON list would have no reader |
 | The store gains `count_shared_threads` | The count is inside `insert_shared_thread` | Count and insert must be under one lock; a separate method invites calling them apart |
 | The token is "minted by the caller as a trip link's is" | `shared_threads::fresh_token` and `is_token` live in core | Two callers mint it, the site and the bot, and the bot has neither `rand` nor `base64` |
+| "Turn off" on the account page is behind a confirm | The form posts on one press | The page runs no script and the site's policy allows no inline one; a confirm would be a second page. Turning off is the safe direction, and sharing again makes a new link |
+| `/share` answers with the address and the warning | It also names what it shared: the thread's title and how many messages | Found in review: "the current thread" is the one last used anywhere, the browser included, and on this channel the link exists before anyone is asked |
 | Linkify cases: "one JSON file, read by a Rust test and by `chat.test.mjs`" | The same, at `crates/scout-web/src/linkify_cases.json` | — |
 
 ## What is there today

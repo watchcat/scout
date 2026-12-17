@@ -93,7 +93,9 @@ mod tests {
         assert!(body.contains("cheapest &lt;b&gt;beans&lt;/b&gt;?"), "got: {body}");
         assert!(body.contains("href=\"https://example.com/beans\""));
         assert!(body.contains("Shared on "));
-        assert!(!body.contains("run_id") && !body.contains("777"), "the page names a run or its author");
+        // What the copy holds is core's to prove (`shared_threads`' tests);
+        // here, that the page has nowhere to sign in and nothing to send.
+        assert!(!body.contains("<form") && !body.contains("<script"), "the page is more than something to read");
     }
 
     #[tokio::test]
@@ -106,6 +108,8 @@ mod tests {
             let res = get(&app, &path).await;
             assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
             assert_eq!(res.headers()["x-robots-tag"], "noindex, nofollow", "{path}");
+            assert_eq!(res.headers()["cache-control"], "no-store", "{path}");
+            assert_eq!(res.headers()["referrer-policy"], "strict-origin", "{path}");
             answers.push(body_of(res).await);
         }
         assert!(answers.windows(2).all(|w| w[0] == w[1]), "the answers tell the cases apart");

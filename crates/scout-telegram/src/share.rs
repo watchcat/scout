@@ -20,10 +20,18 @@ pub fn shared_url(launch: &Url, token: &str) -> String {
 pub fn reply(outcome: &Shared, launch: &Url) -> String {
     let account = format!("{}/account", site(launch));
     match outcome {
+        // Which conversation, by name and size: "the current one" is the
+        // one last used anywhere, the browser included, and may not be
+        // the one above this message.
         Shared::Made(made) => format!(
-            "Anyone with this link can read everything said in this conversation so far, \
+            "I made a public link to {} ({}). Anyone with it can read everything said there so far, \
              including what you wrote:\n{}\n\nWhat is said later is not added. \
-             Turn the link off at {account}",
+             Not the conversation you meant? Turn the link off at {account}",
+            match made.title.as_deref() {
+                Some(title) => format!("\u{201c}{title}\u{201d}"),
+                None => "a conversation with no name yet".to_string(),
+            },
+            if made.turns == 1 { "1 message".to_string() } else { format!("{} messages", made.turns) },
             shared_url(launch, &made.token)
         ),
         Shared::Empty | Shared::NotFound => "There is nothing to share yet.".to_string(),
@@ -63,7 +71,13 @@ mod tests {
     fn a_link_comes_with_who_can_read_it_and_where_to_turn_it_off() {
         let text = reply(&made("AAAAAAAAAAAAAAAAAAAAAA"), &launch());
         assert!(text.contains("https://goodscout.fyi/s/AAAAAAAAAAAAAAAAAAAAAA"));
-        assert!(text.contains("Anyone with this link can read everything said in this conversation so far"));
+        assert!(text.contains("Anyone with it can read everything said there so far, including what you wrote"));
+        assert!(text.contains("a conversation with no name yet (2 messages)"), "it does not say what was shared: {text}");
+        let Shared::Made(mut named) = made("AAAAAAAAAAAAAAAAAAAAAA") else { unreachable!() };
+        named.title = Some("Lisbon in May".to_string());
+        named.turns = 1;
+        let text = reply(&Shared::Made(named), &launch());
+        assert!(text.contains("\u{201c}Lisbon in May\u{201d} (1 message)"), "{text}");
         assert!(text.contains("https://goodscout.fyi/account"));
     }
 

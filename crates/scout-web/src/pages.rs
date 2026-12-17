@@ -74,8 +74,15 @@ fn shell(title: &str, body: &str) -> String {
 }
 
 /// The same, with markup of the caller's own in `<head>`.
+///
+/// One pass, in the order the slots appear, and nothing substituted is
+/// read again: a shared conversation's title is somebody's words, and one
+/// renamed to `__BODY__` must stay a title rather than become the page.
 fn shell_with(title: &str, head: &str, body: &str) -> String {
-    SHELL.replace("__TITLE__", title).replace("__HEAD__", head).replace("__BODY__", body)
+    let (before_title, rest) = SHELL.split_once("__TITLE__").expect("the shell has a title");
+    let (before_head, rest) = rest.split_once("__HEAD__").expect("the shell has a head slot after its title");
+    let (before_body, after) = rest.split_once("__BODY__").expect("the shell has a body after its head");
+    [before_title, title, before_head, head, before_body, body, after].concat()
 }
 
 /// The five characters that can turn text into markup.
@@ -786,6 +793,15 @@ mod tests {
         let html = shared_thread(None, "", &turns());
         assert!(html.contains("<h1>A conversation with Scout</h1>"));
         assert!(!html.contains("Shared on"));
+    }
+
+    #[test]
+    fn a_title_that_spells_a_slot_of_the_shell_stays_a_title() {
+        let html = shared_thread(Some("__BODY__ __HEAD__ __TITLE__"), "", &turns());
+        assert!(html.contains("<title>__BODY__ __HEAD__ __TITLE__ — Scout</title>"), "the title was read as a slot");
+        assert_eq!(html.matches("<ol class=\"turns\">").count(), 1, "the body was pasted twice");
+        let said = shared_thread(None, "", &[SharedTurn { scout: false, text: "__TITLE__ __HEAD__ __BODY__" }]);
+        assert!(said.contains("<div class=\"said\">__TITLE__ __HEAD__ __BODY__</div>"));
     }
 
     #[test]

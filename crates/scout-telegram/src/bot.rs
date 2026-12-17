@@ -1925,6 +1925,13 @@ mod tests {
         let made = arm.find("share_current(").expect("the arm shares the current thread");
         assert!(private < made && site < made, "both checks come before a copy is made");
         assert!(arm[..made].contains("SHARE_IN_PRIVATE") && arm[..made].contains("SHARE_NOT_SET_UP"));
+        // Each refusal is said and then left: a check with nothing in it,
+        // or one that falls through, would pass the order above.
+        for refusal in ["SHARE_IN_PRIVATE", "SHARE_NOT_SET_UP"] {
+            let after = &arm[arm.find(refusal).unwrap()..made];
+            let left = after.find("return Ok(());").expect("a refusal returns before a copy is made");
+            assert!(!after[..left].contains('}'), "{refusal} is sent outside the block that returns");
+        }
         assert!(super::HELP.contains("/share"));
     }
 

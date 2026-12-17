@@ -95,7 +95,10 @@ mod tests {
         assert!(body.contains("Shared on "));
         // What the copy holds is core's to prove (`shared_threads`' tests);
         // here, that the page has nowhere to sign in and nothing to send.
-        assert!(!body.contains("<form") && !body.contains("<script"), "the page is more than something to read");
+        // The one script is the site's own theme file, which reads no page.
+        assert!(!body.contains("<form"), "the page is more than something to read");
+        assert_eq!(body.matches("<script").count(), 1, "the page runs a script that is not the theme's");
+        assert!(body.contains(r#"<script src="/theme.js"></script>"#));
     }
 
     #[tokio::test]

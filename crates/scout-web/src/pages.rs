@@ -13,10 +13,29 @@ const SHELL: &str = r#"<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__ — Scout</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+<script src="/theme.js"></script>
 __HEAD__
 <style>
-  :root{--base03:#002b36; --base02:#073642; --base01:#586e75; --base0:#839496;
-    --base1:#93a1a1; --base2:#eee8d5; --blue:#268bd2}
+  /* The four themes, in the chat page's colours: `theme.js` picks one
+     before the first paint - the reader's choice on the landing page or
+     in the chat, or the device's light or dark. Solarized dark is the
+     bare rule and the others override every colour it declares. */
+  :root{color-scheme:dark;
+    --base03:#002b36; --base02:#073642; --base01:#586e75; --base0:#839496;
+    --base1:#93a1a1; --base2:#eee8d5; --blue:#268bd2; --blue-hover:#3196d8;
+    --cyan:#2aa198; --line:#0d4a5a}
+  :root[data-theme="solarized-light"]{color-scheme:light;
+    --base03:#fdf6e3; --base02:#eee8d5; --base01:#586e75; --base0:#526773;
+    --base1:#526773; --base2:#073642; --blue:#006da8; --blue-hover:#005985;
+    --cyan:#08716b; --line:#d9d0b9}
+  :root[data-theme="light"]{color-scheme:light;
+    --base03:#ffffff; --base02:#f2f4f7; --base01:#667085; --base0:#475467;
+    --base1:#344054; --base2:#101828; --blue:#175cd3; --blue-hover:#1849a9;
+    --cyan:#087681; --line:#e4e7ec}
+  :root[data-theme="black"]{color-scheme:dark;
+    --base03:#000000; --base02:#111315; --base01:#a4aab2; --base0:#c1c7d0;
+    --base1:#e6e8eb; --base2:#f4f5f6; --blue:#63b3ff; --blue-hover:#8cc9ff;
+    --cyan:#55d6c2; --line:#2a2f35}
   *{box-sizing:border-box}
   body{margin:0; background:var(--base03); color:var(--base0);
     font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
@@ -24,13 +43,13 @@ __HEAD__
   .wrap{max-width:520px; margin:0 auto; padding:70px 24px}
   a{color:var(--blue); text-decoration:none}
   a:hover{text-decoration:underline}
-  .mark{display:flex; align-items:center; gap:12px; margin-bottom:30px; color:var(--cyan,#2aa198)}
+  .mark{display:flex; align-items:center; gap:12px; margin-bottom:30px; color:var(--cyan)}
   .mark .logo{width:44px; height:44px; flex:none}
   .mark .word{font-size:22px; font-weight:700; color:var(--base2)}
   h1{font-size:26px; line-height:1.2; margin:0 0 14px; color:var(--base2);
     font-weight:700; letter-spacing:-.02em}
   p{margin:0 0 18px}
-  .card{background:var(--base02); border:1px solid #0d4a5a; border-radius:6px;
+  .card{background:var(--base02); border:1px solid var(--line); border-radius:6px;
     padding:24px}
   label{display:block; font-size:12px; letter-spacing:.1em; text-transform:uppercase;
     color:var(--base01); margin:0 0 8px; font-weight:600}
@@ -39,7 +58,7 @@ __HEAD__
     font:inherit; margin:0 0 18px}
   .btn{background:var(--blue); color:var(--base03); font:inherit; font-weight:650;
     padding:11px 22px; border-radius:5px; border:0; cursor:pointer}
-  .btn:hover{background:#3196d8}
+  .btn:hover{background:var(--blue-hover)}
   .btn.ghost{background:transparent; color:var(--base1); border:1px solid var(--base01)}
   .btn.ghost:hover{background:transparent; color:var(--base2)}
   .muted{font-size:14px; color:var(--base01); margin:18px 0 0}
@@ -154,19 +173,19 @@ const SHARED_HEAD: &str = r#"<meta name="robots" content="noindex, nofollow">
   .turns .who{display:block; font-size:12px; letter-spacing:.1em; text-transform:uppercase;
     color:var(--base01); font-weight:600; margin:0 0 6px}
   .turns .said{white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.6}
-  .turns .you .said{background:var(--base02); border:1px solid #0d4a5a; border-radius:6px;
+  .turns .you .said{background:var(--base02); border:1px solid var(--line); border-radius:6px;
     padding:12px 14px; color:var(--base2)}
   .turns .scout .said{color:var(--base1)}
-  .about{background:var(--base02); border:1px solid #0d4a5a; border-radius:8px; padding:22px}
+  .about{background:var(--base02); border:1px solid var(--line); border-radius:8px; padding:22px}
   .about .kicker{font-size:12px; letter-spacing:.1em; text-transform:uppercase;
-    color:var(--cyan,#2aa198); font-weight:600; margin:0 0 10px}
+    color:var(--cyan); font-weight:600; margin:0 0 10px}
   .about h2{font-size:19px; line-height:1.25; margin:0 0 10px; color:var(--base2);
     font-weight:700; letter-spacing:-.01em}
   .about p{font-size:14.5px; line-height:1.55; margin:0 0 16px}
   .about ul{list-style:none; margin:0 0 18px; padding:0; font-size:14px; line-height:1.5}
   .about li{position:relative; padding-left:18px; margin:0 0 6px}
   .about li::before{content:""; position:absolute; left:2px; top:.6em; width:6px; height:6px;
-    border-radius:50%; background:var(--cyan,#2aa198)}
+    border-radius:50%; background:var(--cyan)}
   .about .btn{display:block; text-align:center}
   .about .btn:hover{text-decoration:none}
   .about .more{display:block; text-align:center; font-size:14px; margin:12px 0 0}
@@ -182,7 +201,7 @@ const SHARED_HEAD: &str = r#"<meta name="robots" content="noindex, nofollow">
     .turns .you{align-self:flex-end; max-width:78%}
     .turns .you .who{text-align:right}
     .turns .you .said{border-radius:14px 14px 4px 14px; padding:12px 16px}
-    .turns .scout .said{background:var(--base02); border:1px solid #0d4a5a;
+    .turns .scout .said{background:var(--base02); border:1px solid var(--line);
       border-radius:14px 14px 14px 4px; padding:18px 22px; font-size:16.5px; line-height:1.65}
   }
 </style>"#;
@@ -693,6 +712,82 @@ mod tests {
         assert!(page.contains("&quot;&gt;&lt;script&gt;"));
     }
 
+    /// Every stylesheet a shell page can carry: the shell's own and the
+    /// shared conversation's, which rides in the head slot.
+    fn shell_css() -> String {
+        [SHELL, SHARED_HEAD].concat()
+    }
+
+    #[test]
+    fn a_shell_page_takes_its_theme_before_it_paints() {
+        // The account page stayed dark for a reader whose landing page and
+        // chat were light: the shell never asked what they had chosen.
+        let script = SHELL.find(r#"<script src="/theme.js"></script>"#).expect("the shell does not load theme.js");
+        assert!(script < SHELL.find("__HEAD__").unwrap(), "a page's own styles must not paint first");
+        assert!(script < SHELL.find("<style>").unwrap(), "theme.js must run before the first paint");
+        assert!(sorry().contains(r#"<script src="/theme.js"></script>"#));
+    }
+
+    #[test]
+    fn every_theme_gives_a_shell_page_every_colour_it_uses() {
+        let css = shell_css();
+        let mut used = std::collections::BTreeSet::new();
+        for (i, _) in css.match_indices("var(--") {
+            let rest = &css[i + 6..];
+            used.insert(rest[..rest.find([')', ',']).expect("a var() closes")].to_string());
+        }
+        assert!(used.contains("line") && used.contains("cyan"));
+        for theme in crate::tests::THEMES {
+            let tokens = crate::tests::theme_tokens(SHELL, theme);
+            for name in &used {
+                assert!(tokens.contains_key(name), "{theme} leaves --{name} to the dark theme");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shell_page_has_no_colour_a_theme_cannot_reach() {
+        let mut css = shell_css();
+        while let Some(start) = css.find(":root") {
+            let end = start + css[start..].find('}').unwrap() + 1;
+            css.replace_range(start..end, "");
+        }
+        let styles: String = css.split("<style>").skip(1).map(|s| s.split("</style>").next().unwrap()).collect();
+        for (i, _) in styles.match_indices('#') {
+            let hex: String = styles[i + 1..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+            assert!(hex.len() < 3, "a colour written in, not a token: #{hex}");
+        }
+        assert!(!styles.contains("rgb(") && !styles.contains("rgba("), "an rgb colour written in, not a token");
+    }
+
+    #[test]
+    fn a_shell_page_can_be_read_in_every_theme() {
+        for theme in crate::tests::THEMES {
+            let t = crate::tests::theme_tokens(SHELL, theme);
+            let c = |name: &str| t.get(name).unwrap_or_else(|| panic!("{theme} has no --{name}")).clone();
+            let mut pairs = vec![
+                ("body text", c("base0"), c("base03")),
+                ("headings", c("base2"), c("base03")),
+                ("a card's heading", c("base2"), c("base02")),
+            ];
+            // As on the chat page: the dark theme's muted grey, its blue
+            // (a link is 4.08:1, a button's label the same) and its body
+            // grey on a card (4.11:1) have always been under the bar, and
+            // are held to it only in the themes that came after.
+            if theme != "solarized-dark" {
+                pairs.push(("a link", c("blue"), c("base03")));
+                pairs.push(("a card's text", c("base0"), c("base02")));
+                pairs.push(("muted text", c("base01"), c("base03")));
+                pairs.push(("a button's label", c("base03"), c("blue")));
+                pairs.push(("a button's label, hovered", c("base03"), c("blue-hover")));
+            }
+            for (what, fg, back) in pairs {
+                let got = crate::tests::contrast(&fg, &back);
+                assert!(got >= 4.5, "{theme} {what}: {fg} on {back} is {got:.2}:1, needs 4.5:1");
+            }
+        }
+    }
+
     #[test]
     fn every_page_is_whole() {
         // `replace` on a token that is not there does nothing and says
@@ -852,7 +947,9 @@ mod tests {
         let (you, scout) = (html.find("class=\"you\"").unwrap(), html.find("class=\"scout\"").unwrap());
         assert!(you < scout, "the turns are out of order");
         assert!(html.contains("Shared on 17 December 2026"));
-        assert!(!html.contains("<script"), "a shared page runs no script");
+        // One script, and it is the site's own: the theme, from a file.
+        assert_eq!(html.matches("<script").count(), 1, "a shared page runs a script that is not the theme's");
+        assert!(html.contains(r#"<script src="/theme.js"></script>"#));
     }
 
     #[test]

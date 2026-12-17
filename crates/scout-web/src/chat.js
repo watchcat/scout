@@ -144,6 +144,30 @@ export function threadLabel(thread) {
   return thread.title ? { text: thread.title, unnamed: false } : { text: 'New thread', unnamed: true }
 }
 
+// What a person is told before a link is made. Before, because after is
+// too late: the copy is public the moment it exists.
+export function shareQuestion(name) {
+  return `Share "${name}"?\n\n` +
+    'Anyone with the link can read everything said here so far, including what you wrote. ' +
+    'What is said later is not added. You can turn the link off on your account page.'
+}
+
+// The sentence for a share that did not happen. A 409 carries the
+// server's own reason as plain text; anything else may be a page of
+// markup and is never shown.
+export function shareFailure(status, text) {
+  if (status === 409 && text) return text
+  if (status === 429) return 'Too many links asked for in a row. Give it a few minutes.'
+  return 'Could not make a link. Try again.'
+}
+
+// The label of the mark on a row whose thread has public links, or null.
+export function sharedMark(thread) {
+  const n = thread.shared || 0
+  if (n < 1) return null
+  return `Shared: ${n} public link${n === 1 ? '' : 's'}`
+}
+
 // "2h", "4d", or "expires in 12h" once an unpinned thread is close to
 // going — so nobody learns about expiry by losing something.
 export function whenLabel(thread, now = Date.now()) {
@@ -4571,6 +4595,16 @@ function start() {
       li.append(pin)
     }
 
+    const mark = sharedMark(thread)
+    if (mark) {
+      const shared = document.createElement('span')
+      shared.className = 'shared'
+      shared.textContent = '↗'
+      shared.title = mark
+      shared.setAttribute('aria-label', mark)
+      li.append(shared)
+    }
+
     const when = whenLabel(thread)
     const whenEl = document.createElement('span')
     whenEl.className = when.expiring ? 'when expiring' : 'when'
@@ -4583,6 +4617,7 @@ function start() {
       toolButton(pinIcon(), thread.pinned ? 'Unpin' : 'Pin', () => pinThread(thread), thread.pinned),
       toolButton('✎', 'Rename', () => renameInline(li, thread)),
       toolButton('✦', 'Ask Scout for a name', () => suggestTitle(thread)),
+      toolButton('↗', 'Share', () => shareThread(thread)),
       toolButton('✕', 'Delete', () => deleteThread(thread)),
     )
     li.append(tools)
@@ -4757,6 +4792,29 @@ function start() {
       const history = await fetch('/chat/history')
       showTurns(history.ok ? await history.json() : [])
     }
+  }
+
+  // Makes a public link to the thread as it stands, after asking. The
+  // address is copied when the browser allows it and shown either way.
+  async function shareThread(thread) {
+    hideNotice()
+    if (!window.confirm(shareQuestion(threadLabel(thread).text))) return
+    const res = await post(`/chat/threads/${thread.id}/share`)
+    if (res.status === 404) return vanished()
+    if (!res.ok) {
+      showNotice(shareFailure(res.status, await res.text().catch(() => '')))
+      return
+    }
+    const { url } = await res.json()
+    try {
+      await navigator.clipboard.writeText(url)
+      showNotice(`Link copied: ${url}`)
+    } catch {
+      // No clipboard (an old browser, a denied permission): the address
+      // itself, where it can be selected by hand.
+      showNotice(url)
+    }
+    await refreshThreads()
   }
 
   // Returns whether there is now a thread to send into — the composer

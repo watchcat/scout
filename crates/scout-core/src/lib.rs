@@ -35,6 +35,7 @@ pub mod retry;
 pub mod run;
 mod schedule;
 pub mod session;
+pub mod shared_threads;
 pub mod sharing;
 pub mod stats;
 pub mod text;

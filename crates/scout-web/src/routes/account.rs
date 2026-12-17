@@ -21,6 +21,7 @@ pub fn routes(auth: AuthState) -> Router {
     Router::new()
         .route("/account", get(account))
         .route("/account/link/email", post(link_email))
+        .route("/account/shared/off", post(shared_off))
         .route("/sign-out", post(sign_out))
         // The same layer the other half carries: a `POST` from somebody
         // else's page is refused before the handler sees it.
@@ -63,6 +64,27 @@ async fn account(
     // its `data-auth-url` names it — see `auth::widget`.
     let widget = super::auth::widget(&auth, Some(account_id));
 
+    let links = match scout_core::shared_threads::list(&auth.core, account_id).await {
+        Ok(links) => links,
+        Err(e) => {
+            tracing::error!(error = %e, "could not list an account's shared conversations");
+            return sorry();
+        }
+    };
+    let dates: Vec<String> = links
+        .iter()
+        .map(|l| {
+            chrono::DateTime::parse_from_rfc3339(&l.created_at)
+                .map(|d| d.format("%-d %B %Y").to_string())
+                .unwrap_or_default()
+        })
+        .collect();
+    let shared: Vec<pages::SharedRow> = links
+        .iter()
+        .zip(&dates)
+        .map(|(l, on)| pages::SharedRow { token: &l.token, title: l.title.as_deref(), shared_on: on, turns: l.turns })
+        .collect();
+
     Html(pages::account(&pages::Account {
         member: standing.member,
         kinds: &standing.kinds,
@@ -70,6 +92,8 @@ async fn account(
         widget: widget.as_deref(),
         csrf: &csrf,
         note: note(&landed.linked),
+        base_url: auth.cfg.base_url.trim_end_matches('/'),
+        shared: &shared,
     }))
     .into_response()
 }
@@ -133,6 +157,40 @@ async fn link_email(
         return stale_form();
     }
     super::auth::offer_a_link(&auth, &headers, &form.email, Some(account_id)).await
+}
+
+#[derive(Deserialize)]
+struct Off {
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    csrf: String,
+}
+
+/// Turns a shared conversation's link off. The row goes, so the address
+/// answers as one that never existed.
+///
+/// Lands back on the account whether or not anything was turned off: a
+/// token that is not this account's and one already gone look the same,
+/// and the page that follows shows what is left.
+async fn shared_off(
+    State(auth): State<AuthState>,
+    headers: HeaderMap,
+    Form(form): Form<Off>,
+) -> Response {
+    let Some(account_id) = signed_in_as(&auth, &headers) else {
+        return see_other("/sign-in");
+    };
+    if !session::csrf_ok_for(&auth.cfg.session_key, &form.csrf, account_id) {
+        return stale_form();
+    }
+    if scout_core::shared_threads::is_token(&form.token) {
+        if let Err(e) = scout_core::shared_threads::turn_off(&auth.core, account_id, &form.token).await {
+            tracing::error!(error = %e, account_id, "could not turn a shared conversation off");
+            return sorry();
+        }
+    }
+    see_other("/account")
 }
 
 #[derive(Deserialize)]
@@ -486,5 +544,64 @@ mod tests {
         )
         .await;
         assert!(!page.contains("<script>alert"), "the query string reached the page");
+    }
+
+    async fn member_with_a_link() -> (axum::Router, std::sync::Arc<scout_core::core::Core>, tempfile::TempDir, i64, String) {
+        let (app, core, dir) = test_app_with_a_round().await;
+        let me = admitted(&core, "777").await;
+        let id = scout_core::session::seed_exchange_for_tests(&core, me, "direct", "beans <b>", "three").await.unwrap();
+        let token = scout_core::shared_threads::fresh_token();
+        scout_core::shared_threads::share(&core, me, id, token.clone()).await.unwrap();
+        (app, core, dir, me, token)
+    }
+
+    #[tokio::test]
+    async fn the_account_page_lists_shared_conversations_with_their_addresses() {
+        let (app, _core, _dir, me, token) = member_with_a_link().await;
+        let cookie = crate::session::mint(TEST_KEY, me, DAY);
+        let page = body_of(get_with_cookie(&app, "/account", &cookie).await).await;
+        assert!(page.contains("Shared conversations"));
+        assert!(page.contains(&format!("https://example.com/s/{token}")), "the address is not on the page");
+        assert!(page.contains("2 turns"));
+        assert!(page.contains(&format!(r#"name="token" value="{token}""#)), "no way to turn it off");
+    }
+
+    #[tokio::test]
+    async fn an_account_with_nothing_shared_is_told_so_in_a_line() {
+        let (app, core, _dir) = test_app_with_a_round().await;
+        let me = admitted(&core, "777").await;
+        let cookie = crate::session::mint(TEST_KEY, me, DAY);
+        let page = body_of(get_with_cookie(&app, "/account", &cookie).await).await;
+        assert!(page.contains("Nothing is shared."));
+    }
+
+    #[tokio::test]
+    async fn turning_a_link_off_ends_it_and_lands_back_on_the_account() {
+        let (app, core, _dir, me, token) = member_with_a_link().await;
+        let cookie = crate::session::mint(TEST_KEY, me, DAY);
+        let csrf = form_token(&app, &cookie).await;
+
+        let out = post_with_cookie(&app, "/account/shared/off", &cookie, &format!("csrf={csrf}&token={token}")).await;
+        assert_eq!(out.status(), StatusCode::SEE_OTHER);
+        assert_eq!(out.headers()["location"], "/account");
+        assert_eq!(get(&app, &format!("/s/{token}")).await.status(), StatusCode::NOT_FOUND);
+        assert!(scout_core::shared_threads::list(&core, me).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn nobody_turns_off_a_link_without_the_form_token_or_someone_elses_at_all() {
+        let (app, core, _dir, me, token) = member_with_a_link().await;
+        let cookie = crate::session::mint(TEST_KEY, me, DAY);
+
+        let out = post_with_cookie(&app, "/account/shared/off", &cookie, &format!("csrf=forged&token={token}")).await;
+        assert_eq!(out.status(), StatusCode::BAD_REQUEST);
+
+        let other = admitted(&core, "888").await;
+        let their_cookie = crate::session::mint(TEST_KEY, other, DAY);
+        let their_csrf = form_token(&app, &their_cookie).await;
+        let out = post_with_cookie(&app, "/account/shared/off", &their_cookie, &format!("csrf={their_csrf}&token={token}")).await;
+        assert_eq!(out.status(), StatusCode::SEE_OTHER, "a stranger is told nothing different");
+
+        assert_eq!(get(&app, &format!("/s/{token}")).await.status(), StatusCode::OK, "the link was turned off");
     }
 }

@@ -311,6 +311,16 @@ pub fn telegram_widget(bot_username: &str, auth_url: &str) -> String {
     )
 }
 
+/// One shared conversation on the account page.
+pub struct SharedRow<'a> {
+    pub token: &'a str,
+    /// Somebody's words; escaped where it is rendered.
+    pub title: Option<&'a str>,
+    /// A date this crate formatted, or empty.
+    pub shared_on: &'a str,
+    pub turns: usize,
+}
+
 /// Everything the account page shows.
 ///
 /// A struct rather than six positional arguments, because five of them are
@@ -332,6 +342,10 @@ pub struct Account<'a> {
     /// nothing a visitor sent ever reaches this field, which is why it is
     /// not escaped.
     pub note: Option<&'a str>,
+    /// The site's own address, with no trailing slash, for the links.
+    pub base_url: &'a str,
+    /// The account's public links, newest first.
+    pub shared: &'a [SharedRow<'a>],
 }
 
 /// Where you stand, what proves it, and how to leave.
@@ -415,6 +429,35 @@ pub fn account(a: &Account) -> String {
         }
     }
 
+    // Here rather than in the chat: a link outlives its thread, and this
+    // is the one place that still lists it when the thread is gone.
+    let shared = if a.shared.is_empty() {
+        "    <p class=\"muted\" style=\"margin:0\">Nothing is shared. A conversation is shared from its row in the chat.</p>\n".to_string()
+    } else {
+        a.shared
+            .iter()
+            .map(|s| {
+                let turns = if s.turns == 1 { "1 turn".to_string() } else { format!("{} turns", s.turns) };
+                let on = if s.shared_on.is_empty() { String::new() } else { format!(" shared on {}", escape(s.shared_on)) };
+                format!(
+                    r#"    <form method="post" action="/account/shared/off" style="margin:0 0 18px">
+      <input type="hidden" name="csrf" value="{csrf}">
+      <input type="hidden" name="token" value="{token}">
+      <p style="margin:0 0 4px; color:var(--base2)">{title}</p>
+      <p class="muted" style="margin:0 0 8px">{turns},{on}.
+        <a href="{base}/s/{token}">{base}/s/{token}</a></p>
+      <button class="btn ghost" type="submit">Turn off</button>
+    </form>
+"#,
+                    csrf = a.csrf,
+                    token = escape(s.token),
+                    title = escape(s.title.unwrap_or("A conversation with Scout")),
+                    base = escape(a.base_url),
+                )
+            })
+            .collect()
+    };
+
     shell(
         "Your account",
         &format!(
@@ -423,7 +466,10 @@ pub fn account(a: &Account) -> String {
 {standing}
     <p class="muted">Signed in with {linked}.</p>
   </div>
-{add}  <form method="post" action="/sign-out">
+{add}  <div class="card" style="margin:18px 0">
+    <label>Shared conversations</label>
+{shared}  </div>
+  <form method="post" action="/sign-out">
     <input type="hidden" name="csrf" value="{csrf}">
     <button class="btn ghost" type="submit">Sign out</button>
   </form>"#,
@@ -574,7 +620,8 @@ mod tests {
                      confirm("t", "c"), link_dead(), link_already_used(), stale_form(),
                      telegram_refused(), sorry(),
                      account(&Account { member: true, kinds: &kinds, chat_url: None,
-                                        widget: None, csrf: "c", note: None })] {
+                                        widget: None, csrf: "c", note: None,
+                                        base_url: "https://example.com", shared: &[] })] {
             assert!(!page.contains("__BODY__"), "a page rendered with no body");
             assert!(!page.contains("__TITLE__"), "a page rendered with no title");
             assert!(page.contains("</html>"));
@@ -596,6 +643,8 @@ mod tests {
             widget: Some(WIDGET),
             csrf: "c",
             note: None,
+            base_url: "https://example.com",
+            shared: &[],
         }
     }
 
@@ -750,6 +799,24 @@ mod tests {
     fn the_other_small_pages_are_as_they_were() {
         assert!(!sorry().contains("__HEAD__"));
         assert!(!sorry().contains("noindex"));
+    }
+
+    #[test]
+    fn a_shared_title_on_the_account_page_cannot_become_markup() {
+        let shared = [SharedRow { token: "AAAAAAAAAAAAAAAAAAAAAA", title: Some("<img src=x>"), shared_on: "17 December 2026", turns: 1 }];
+        let html = account(&Account {
+            member: true,
+            kinds: &["email".to_string()],
+            chat_url: None,
+            widget: None,
+            csrf: "t",
+            note: None,
+            base_url: "https://example.com",
+            shared: &shared,
+        });
+        assert!(html.contains("&lt;img src=x&gt;"));
+        assert!(!html.contains("<img"));
+        assert!(html.contains("1 turn,"), "one turn is not 'turns'");
     }
 
 }

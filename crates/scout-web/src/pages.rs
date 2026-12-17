@@ -43,6 +43,21 @@ __HEAD__
   .btn.ghost{background:transparent; color:var(--base1); border:1px solid var(--base01)}
   .btn.ghost:hover{background:transparent; color:var(--base2)}
   .muted{font-size:14px; color:var(--base01); margin:18px 0 0}
+  .shared-row{display:flex; align-items:flex-start; gap:12px; margin:0 0 18px}
+  .shared-row:last-child{margin-bottom:0}
+  .shared-row .what{flex:1; min-width:0; overflow-wrap:anywhere}
+  /* Two presses and no script: the cross opens, and what it opens is
+     the button that turns the link off. A link turned off cannot be
+     turned back on, and a cross alone is easy to hit by accident. */
+  .shared-row .off{flex:none; display:flex; flex-direction:row-reverse; align-items:center; gap:8px}
+  .shared-row .off summary{list-style:none; display:grid; place-items:center; width:32px; height:32px;
+    border:1px solid transparent; border-radius:6px; color:var(--base01); cursor:pointer}
+  .shared-row .off summary::-webkit-details-marker{display:none}
+  .shared-row .off summary:hover,.shared-row .off[open] summary{color:var(--base2); border-color:var(--base01)}
+  .shared-row .off summary:focus-visible,.shared-row .off button:focus-visible{outline:2px solid var(--blue); outline-offset:1px}
+  .shared-row .off button{font:inherit; font-size:13px; font-weight:650; padding:5px 12px; border-radius:6px;
+    border:1px solid var(--base01); background:transparent; color:var(--base2); cursor:pointer; white-space:nowrap}
+  .shared-row .off button:hover{border-color:var(--base2)}
 </style>
 </head>
 <body>
@@ -501,13 +516,20 @@ pub fn account(a: &Account) -> String {
                 let turns = if s.turns == 1 { "1 turn".to_string() } else { format!("{} turns", s.turns) };
                 let on = if s.shared_on.is_empty() { String::new() } else { format!(" shared on {}", escape(s.shared_on)) };
                 format!(
-                    r#"    <form method="post" action="/account/shared/off" style="margin:0 0 18px">
+                    r#"    <form class="shared-row" method="post" action="/account/shared/off">
       <input type="hidden" name="csrf" value="{csrf}">
       <input type="hidden" name="token" value="{token}">
-      <p style="margin:0 0 4px; color:var(--base2)">{title}</p>
-      <p class="muted" style="margin:0 0 8px">{turns},{on}.
-        <a href="{base}/s/{token}">{base}/s/{token}</a></p>
-      <button class="btn ghost" type="submit">Turn off</button>
+      <div class="what">
+        <p style="margin:0 0 4px; color:var(--base2)">{title}</p>
+        <p class="muted" style="margin:0">{turns},{on}.
+          <a href="{base}/s/{token}">{base}/s/{token}</a></p>
+      </div>
+      <details class="off">
+        <summary title="Turn off this link" aria-label="Turn off the link to {title}">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </summary>
+        <button type="submit">Turn off</button>
+      </details>
     </form>
 "#,
                     csrf = a.csrf,

@@ -82,6 +82,9 @@ pub struct AuthState {
     /// typing at one check a second, and a bound on a script that walks
     /// the namespace asking which names are somebody's.
     pub handle_by_account: Arc<ratelimit::Limiter>,
+    /// Readers of shared conversations, by address. A page anyone may
+    /// open, so the bound is on load: the token is not guessable.
+    pub shared_by_ip: Arc<ratelimit::Limiter>,
     pub mailer: email::Mailer,
 }
 
@@ -104,6 +107,7 @@ impl AuthState {
             by_account: Arc::new(ratelimit::Limiter::new(10, Duration::from_secs(300))),
             pdf_by_account: Arc::new(ratelimit::Limiter::new(6, Duration::from_secs(60))),
             handle_by_account: Arc::new(ratelimit::Limiter::new(60, Duration::from_secs(60))),
+            shared_by_ip: Arc::new(ratelimit::Limiter::new(60, Duration::from_secs(60))),
         }
     }
 }
@@ -222,6 +226,9 @@ fn router(cache: AdmissionCache, auth: Option<AuthState>, inbound: Option<inboun
                 .merge(routes::chat::routes(auth.clone()))
                 .merge(routes::trips::routes(auth.clone()))
                 .merge(routes::join::routes(auth.clone()))
+                // No session needed, like `/join`: here because only this
+                // half can reach the store, and for its headers.
+                .merge(routes::shared::routes(auth.clone()))
                 .merge(routes::telegram_app::routes(auth.clone()));
             // The inbox's signed-in side goes with its webhook: without
             // one, nothing ever fills the inbox, and the page reads the

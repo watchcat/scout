@@ -13,6 +13,7 @@ const SHELL: &str = r#"<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__ — Scout</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+__HEAD__
 <style>
   :root{--base03:#002b36; --base02:#073642; --base01:#586e75; --base0:#839496;
     --base1:#93a1a1; --base2:#eee8d5; --blue:#268bd2}
@@ -66,11 +67,15 @@ __BODY__
 
 /// Wraps a page's markup in the site's shell.
 ///
-/// `title` is a literal from this module, never anything a visitor sent, so
-/// it is substituted unescaped. If that ever stops being true it has to go
-/// through `escape` too.
+/// `title` is substituted unescaped: a literal from this module, or a
+/// value the caller has already put through `escape`.
 fn shell(title: &str, body: &str) -> String {
-    SHELL.replace("__TITLE__", title).replace("__BODY__", body)
+    shell_with(title, "", body)
+}
+
+/// The same, with markup of the caller's own in `<head>`.
+fn shell_with(title: &str, head: &str, body: &str) -> String {
+    SHELL.replace("__TITLE__", title).replace("__HEAD__", head).replace("__BODY__", body)
 }
 
 /// The five characters that can turn text into markup.
@@ -91,6 +96,88 @@ pub fn escape(s: &str) -> String {
         }
     }
     out
+}
+
+/// The three characters that turn text into markup inside an element.
+///
+/// For a conversation's turns only, and not `escape`: that one also turns
+/// a quote into `&quot;`, which `linkify` would then read as part of an
+/// address. `chat.js` escapes exactly these three for the same text, and
+/// the two pages must read alike. Never for an attribute value.
+pub fn escape_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// One turn of a shared conversation.
+pub struct SharedTurn<'a> {
+    /// Scout's turn; otherwise the person's.
+    pub scout: bool,
+    pub text: &'a str,
+}
+
+/// In `<head>` of a shared page and of the page for a link that is off.
+/// The Open Graph lines are the site's own on purpose: a messenger that
+/// unfurls the address must not quote the conversation into a chat.
+const SHARED_HEAD: &str = r#"<meta name="robots" content="noindex, nofollow">
+<meta property="og:title" content="A conversation with Scout">
+<meta property="og:description" content="Scout researches products and plans trips. Someone shared a conversation with it.">
+<style>
+  .wrap{max-width:720px}
+  .turns{list-style:none; margin:0 0 30px; padding:0}
+  .turns li{margin:0 0 18px}
+  .turns .who{display:block; font-size:12px; letter-spacing:.1em; text-transform:uppercase;
+    color:var(--base01); font-weight:600; margin:0 0 4px}
+  .turns .said{white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.6}
+  .turns .you .said{background:var(--base02); border:1px solid #0d4a5a; border-radius:6px;
+    padding:12px 14px; color:var(--base2)}
+  .turns .scout .said{color:var(--base1)}
+</style>"#;
+
+/// A conversation someone shared, as it stood when they did.
+///
+/// No script, no form, nobody's name. `shared_on` is a date this crate
+/// formatted, or empty when it could not; `title` and every turn are
+/// somebody's words and are escaped here.
+pub fn shared_thread(title: Option<&str>, shared_on: &str, turns: &[SharedTurn]) -> String {
+    let title = escape(title.unwrap_or("A conversation with Scout"));
+    let when = if shared_on.is_empty() {
+        String::new()
+    } else {
+        format!("  <p class=\"muted\" style=\"margin:0 0 30px\">Shared on {}</p>\n", escape(shared_on))
+    };
+    let turns: String = turns
+        .iter()
+        .map(|t| {
+            let (class, who) = if t.scout { ("scout", "Scout") } else { ("you", "You") };
+            format!(
+                "    <li class=\"{class}\"><span class=\"who\">{who}</span><div class=\"said\">{}</div></li>\n",
+                crate::linkify::linkify(&escape_text(t.text))
+            )
+        })
+        .collect();
+    shell_with(
+        &title,
+        SHARED_HEAD,
+        &format!(
+            r#"  <h1>{title}</h1>
+{when}  <ol class="turns">
+{turns}  </ol>
+  <p class="muted">Scout researches products and plans trips, in a chat.
+    <a href="/">See what it does</a>.</p>"#
+        ),
+    )
+}
+
+/// A token that names nothing: never made, turned off, or mistyped. One
+/// page for all three, so nobody learns which.
+pub fn shared_dead() -> String {
+    shell_with(
+        "This link is not on",
+        SHARED_HEAD,
+        r#"  <h1>This link is not on</h1>
+  <p>Whoever shared it may have turned it off. Check that you copied all of it.</p>
+  <p><a class="btn" href="/">What is Scout?</a></p>"#,
+    )
 }
 
 /// Ask for an address, and say what will happen to it.
@@ -612,6 +699,57 @@ mod tests {
         // advertised anywhere else.
         let page = account(&member(&kinds(&["telegram"])));
         assert!(page.contains(r#"href="/chat""#), "no way in: {page}");
+    }
+
+    fn turns() -> Vec<SharedTurn<'static>> {
+        vec![
+            SharedTurn { scout: false, text: "cheapest <b>beans</b> & \"rice\"?" },
+            SharedTurn { scout: true, text: "EUR 3 at https://example.com/beans." },
+        ]
+    }
+
+    #[test]
+    fn a_shared_page_shows_the_turns_in_order_with_markup_made_harmless() {
+        let html = shared_thread(Some("Beans <script>"), "17 December 2026", &turns());
+        assert!(html.contains("<h1>Beans &lt;script&gt;</h1>"), "the title was not escaped");
+        assert!(html.contains("<title>Beans &lt;script&gt; — Scout</title>"));
+        assert!(html.contains("cheapest &lt;b&gt;beans&lt;/b&gt; &amp; \"rice\"?"));
+        assert!(html.contains(
+            "<a href=\"https://example.com/beans\" rel=\"noopener noreferrer\" target=\"_blank\">https://example.com/beans</a>."
+        ));
+        let (you, scout) = (html.find("class=\"you\"").unwrap(), html.find("class=\"scout\"").unwrap());
+        assert!(you < scout, "the turns are out of order");
+        assert!(html.contains("Shared on 17 December 2026"));
+        assert!(!html.contains("<script"), "a shared page runs no script");
+    }
+
+    #[test]
+    fn a_shared_page_keeps_crawlers_out_and_an_unfurl_says_nothing_of_what_was_said() {
+        let html = shared_thread(Some("my private question"), "17 December 2026", &turns());
+        assert!(html.contains(r#"<meta name="robots" content="noindex, nofollow">"#));
+        assert!(html.contains(r#"<meta property="og:title" content="A conversation with Scout">"#));
+        let og: Vec<&str> = html.lines().filter(|l| l.contains("og:")).collect();
+        assert!(og.iter().all(|l| !l.contains("private") && !l.contains("beans")), "an unfurl would show: {og:?}");
+    }
+
+    #[test]
+    fn a_shared_page_with_no_title_has_one_of_ours_and_no_date_says_none() {
+        let html = shared_thread(None, "", &turns());
+        assert!(html.contains("<h1>A conversation with Scout</h1>"));
+        assert!(!html.contains("Shared on"));
+    }
+
+    #[test]
+    fn a_link_that_is_not_on_says_so_and_is_not_indexed_either() {
+        let html = shared_dead();
+        assert!(html.contains("This link is not on"));
+        assert!(html.contains(r#"<meta name="robots" content="noindex, nofollow">"#));
+    }
+
+    #[test]
+    fn the_other_small_pages_are_as_they_were() {
+        assert!(!sorry().contains("__HEAD__"));
+        assert!(!sorry().contains("noindex"));
     }
 
 }

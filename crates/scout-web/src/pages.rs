@@ -129,15 +129,47 @@ const SHARED_HEAD: &str = r#"<meta name="robots" content="noindex, nofollow">
 <meta property="og:title" content="A conversation with Scout">
 <meta property="og:description" content="Scout researches products and plans trips. Someone shared a conversation with it.">
 <style>
-  .wrap{max-width:720px}
-  .turns{list-style:none; margin:0 0 30px; padding:0}
-  .turns li{margin:0 0 18px}
+  /* `body .wrap`, not `.wrap`: this sheet is in the head slot, ahead of
+     the shell's own, and a bare `.wrap` here loses to the shell's 520px. */
+  body .wrap{max-width:720px}
+  .shared h1{margin:0 0 8px}
+  .shared .when{font-size:14px; color:var(--base01); margin:0 0 30px}
+  .turns{list-style:none; margin:0 0 30px; padding:0; display:flex; flex-direction:column; gap:22px}
+  .turns li{min-width:0}
   .turns .who{display:block; font-size:12px; letter-spacing:.1em; text-transform:uppercase;
-    color:var(--base01); font-weight:600; margin:0 0 4px}
+    color:var(--base01); font-weight:600; margin:0 0 6px}
   .turns .said{white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.6}
   .turns .you .said{background:var(--base02); border:1px solid #0d4a5a; border-radius:6px;
     padding:12px 14px; color:var(--base2)}
   .turns .scout .said{color:var(--base1)}
+  .about{background:var(--base02); border:1px solid #0d4a5a; border-radius:8px; padding:22px}
+  .about .kicker{font-size:12px; letter-spacing:.1em; text-transform:uppercase;
+    color:var(--cyan,#2aa198); font-weight:600; margin:0 0 10px}
+  .about h2{font-size:19px; line-height:1.25; margin:0 0 10px; color:var(--base2);
+    font-weight:700; letter-spacing:-.01em}
+  .about p{font-size:14.5px; line-height:1.55; margin:0 0 16px}
+  .about ul{list-style:none; margin:0 0 18px; padding:0; font-size:14px; line-height:1.5}
+  .about li{position:relative; padding-left:18px; margin:0 0 6px}
+  .about li::before{content:""; position:absolute; left:2px; top:.6em; width:6px; height:6px;
+    border-radius:50%; background:var(--cyan,#2aa198)}
+  .about .btn{display:block; text-align:center}
+  .about .btn:hover{text-decoration:none}
+  .about .more{display:block; text-align:center; font-size:14px; margin:12px 0 0}
+  /* A wide window: the conversation keeps its reading width and what
+     Scout is stands beside it, in view the whole way down, instead of one
+     narrow column adrift in the middle of the screen. */
+  @media (min-width:1040px){
+    body .wrap{max-width:1120px; padding:48px 40px 80px}
+    .shared{display:grid; grid-template-columns:minmax(0,1fr) 300px; column-gap:64px; align-items:start}
+    .shared h1{font-size:30px}
+    .about{position:sticky; top:32px}
+    .turns{gap:26px; margin:0}
+    .turns .you{align-self:flex-end; max-width:78%}
+    .turns .you .who{text-align:right}
+    .turns .you .said{border-radius:14px 14px 4px 14px; padding:12px 16px}
+    .turns .scout .said{background:var(--base02); border:1px solid #0d4a5a;
+      border-radius:14px 14px 14px 4px; padding:18px 22px; font-size:16.5px; line-height:1.65}
+  }
 </style>"#;
 
 /// A conversation someone shared, as it stood when they did.
@@ -150,7 +182,7 @@ pub fn shared_thread(title: Option<&str>, shared_on: &str, turns: &[SharedTurn])
     let when = if shared_on.is_empty() {
         String::new()
     } else {
-        format!("  <p class=\"muted\" style=\"margin:0 0 30px\">Shared on {}</p>\n", escape(shared_on))
+        format!("      <p class=\"when\">Shared on {}</p>\n", escape(shared_on))
     };
     let turns: String = turns
         .iter()
@@ -166,14 +198,36 @@ pub fn shared_thread(title: Option<&str>, shared_on: &str, turns: &[SharedTurn])
         &title,
         SHARED_HEAD,
         &format!(
-            r#"  <h1>{title}</h1>
+            r#"  <div class="shared">
+    <article>
+      <h1>{title}</h1>
 {when}  <ol class="turns">
 {turns}  </ol>
-  <p class="muted">Scout researches products and plans trips, in a chat.
-    <a href="/">See what it does</a>.</p>"#
+    </article>
+{ABOUT}  </div>"#
         ),
     )
 }
+
+/// What Scout is, for a reader who came by a link and has never seen it.
+///
+/// The one place a shared page speaks for the site. It points at the
+/// landing page's own way in rather than at `/sign-in`: whether a round is
+/// open is the landing page's to say, and a button here that promised a
+/// seat would lie whenever it is full.
+const ABOUT: &str = r##"    <aside class="about" aria-label="About Scout">
+      <p class="kicker">Made with Scout</p>
+      <h2>Ask it something of your own</h2>
+      <p>Scout is a research assistant in a chat. It reads the listings so you do not have to.</p>
+      <ul>
+        <li>Real prices, delivery included</li>
+        <li>Flights, and a trip plan you can share</li>
+        <li>In your browser or on Telegram</li>
+      </ul>
+      <a class="btn" href="/#get-started">Try Scout</a>
+      <a class="more" href="/">See what it does</a>
+    </aside>
+"##;
 
 /// A token that names nothing: never made, turned off, or mistyped. One
 /// page for all three, so nobody learns which.
@@ -777,6 +831,16 @@ mod tests {
         assert!(you < scout, "the turns are out of order");
         assert!(html.contains("Shared on 17 December 2026"));
         assert!(!html.contains("<script"), "a shared page runs no script");
+    }
+
+    #[test]
+    fn a_shared_page_says_what_scout_is_once_and_points_at_the_way_in() {
+        let html = shared_thread(Some("Beans"), "17 December 2026", &turns());
+        assert_eq!(html.matches("class=\"about\"").count(), 1);
+        assert!(html.contains(r##"<a class="btn" href="/#get-started">Try Scout</a>"##));
+        let (said, about) = (html.find("<ol class=\"turns\">").unwrap(), html.find("class=\"about\"").unwrap());
+        assert!(said < about, "on a phone the conversation comes first");
+        assert!(!shared_dead().contains("class=\"about\""));
     }
 
     #[test]

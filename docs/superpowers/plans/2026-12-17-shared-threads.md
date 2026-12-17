@@ -255,7 +255,7 @@ mod tests {
 
         assert!(s.delete_conversation(me, deleted).unwrap());
         s.conn()
-            .execute("UPDATE conversations SET updated_at = now() - INTERVAL 3 DAY WHERE id = ?", params![expired])
+            .execute("UPDATE conversations SET updated_at = updated_at - INTERVAL 3 DAY WHERE id = ?", params![expired])
             .unwrap();
         assert_eq!(s.expire_conversations(48 * 3600, &[]).unwrap(), 1);
 

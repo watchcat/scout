@@ -40,6 +40,14 @@ test('a url becomes a link and its surroundings stay escaped', () => {
   assert.match(out, /&lt;b&gt;/)
 })
 
+test('linkify does what the shared cases say, as the server-side port must', () => {
+  // The same file is read by `linkify.rs`' test. A shared conversation is
+  // rendered on the server; this is what keeps it reading as the chat does.
+  const cases = JSON.parse(readFileSync(new URL('./linkify_cases.json', import.meta.url), 'utf8'))
+  assert.ok(cases.length >= 10)
+  for (const c of cases) assert.equal(linkify(c.in), c.out, c.name)
+})
+
 test('new content is followed only when the reader is already at the bottom', () => {
   // Following on every update drags a reader back down several times a
   // second while they are trying to re-read a long answer — worse than not

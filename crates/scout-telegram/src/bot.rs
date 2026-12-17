@@ -140,6 +140,8 @@ enum Command {
     Help,
     #[command(description = "forget this conversation and any pending photo draft")]
     Reset,
+    #[command(description = "make a public link to this conversation")]
+    Share,
     #[command(description = "usage statistics: /stat [days]")]
     Stat(String),
     #[command(description = "admin only: send a message to everyone: /advert <text>")]
@@ -171,6 +173,7 @@ the old one back up if you're clearly continuing the same topic).
 
 Commands:
 /reset - forget this conversation right now
+/share - a public link to this conversation, as it is now
 /stat [days] - your usage statistics (default 7 days)
 /help - this message";
 
@@ -190,6 +193,14 @@ const ADMIN_HELP: &str = "\n\
 
 /// What `/metrics` says outside a private chat.
 const METRICS_IN_PRIVATE: &str = "Ask me for /metrics in our private chat.";
+
+/// What `/share` says in a group: a group's thread is not one person's to
+/// make public.
+const SHARE_IN_PRIVATE: &str = "I can only share a conversation you have with me directly.";
+
+/// What `/share` says when the bot has no https address for the site, the
+/// same condition under which the Mini App has no button.
+const SHARE_NOT_SET_UP: &str = "Sharing is not set up here.";
 
 /// What a stranger who sends a bare `/start` is told. The one message a
 /// non-member gets unprompted: silence here reads as broken rather than as
@@ -496,6 +507,45 @@ async fn handle_command(
                 return Ok(());
             }
             bot.send_message(msg.chat.id, "Conversation cleared.").await?;
+        }
+        Command::Share => {
+            let Some(user_id) = sender_id(&msg) else {
+                tracing::debug!("/share from a message with no sender; ignoring");
+                return Ok(());
+            };
+            if !msg.chat.is_private() {
+                bot.send_message(msg.chat.id, SHARE_IN_PRIVATE).await?;
+                return Ok(());
+            }
+            let Some(launch) = app.mini_app.as_ref() else {
+                bot.send_message(msg.chat.id, SHARE_NOT_SET_UP).await?;
+                return Ok(());
+            };
+            let account_id = match scout_core::session::account_of(
+                &app.core,
+                scout_core::ids::TelegramId(user_id),
+            )
+            .await
+            {
+                Ok(id) => id,
+                Err(e) => {
+                    tracing::error!(error = %e, user_id, "could not resolve an account");
+                    bot.send_message(msg.chat.id, CLAIM_FAILED).await?;
+                    return Ok(());
+                }
+            };
+            // The command and this reply are not turns: no run, nothing
+            // saved, so neither is in this copy or a later one.
+            let token = scout_core::shared_threads::fresh_token();
+            let outcome = match scout_core::shared_threads::share_current(&app.core, account_id, token).await {
+                Ok(outcome) => outcome,
+                Err(e) => {
+                    tracing::error!(error = %e, user_id, "could not share the conversation");
+                    bot.send_message(msg.chat.id, "Sorry, I could not make a link. Try again.").await?;
+                    return Ok(());
+                }
+            };
+            bot.send_message(msg.chat.id, crate::share::reply(&outcome, launch)).await?;
         }
         Command::Backup => {
             let Some(user_id) = msg.from.as_ref().map(|u| u.id.0 as i64) else {
@@ -1858,6 +1908,24 @@ mod tests {
         assert!(arm[gate..private].contains("NOT_ADMIN"), "anyone else is told it is the admin's");
         assert!(super::ADMIN_HELP.contains("/metrics"));
         assert!(!super::HELP.contains("/metrics"));
+    }
+
+    #[test]
+    fn share_is_for_a_private_chat_on_a_site_that_can_be_linked_to() {
+        // A group's thread cannot be shared from anywhere, and without an
+        // https address there is nothing to build a link from. Both are
+        // settled before a copy is made: a source assertion, for the
+        // reason the test above gives.
+        let src = include_str!("bot.rs");
+        let src = &src[..src.find("#[cfg(test)]").expect("the tests must come last")];
+        let arm = &src[src.find("Command::Share =>").expect("the command is handled")..];
+        let arm = &arm[..arm[1..].find("Command::").expect("another arm follows") + 1];
+        let private = arm.find("if !msg.chat.is_private()").expect("the arm turns away a group");
+        let site = arm.find("app.mini_app.as_ref()").expect("the arm needs the site's address");
+        let made = arm.find("share_current(").expect("the arm shares the current thread");
+        assert!(private < made && site < made, "both checks come before a copy is made");
+        assert!(arm[..made].contains("SHARE_IN_PRIVATE") && arm[..made].contains("SHARE_NOT_SET_UP"));
+        assert!(super::HELP.contains("/share"));
     }
 
     #[test]

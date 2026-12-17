@@ -240,9 +240,15 @@
      full on a phone, and pinned to the bottom of the column so a long
      list of threads does not push it out of reach. The landing page has
      the same select, and `theme.js` drives both. */
-  .theme-control{position:sticky; bottom:0; display:flex; align-items:center; justify-content:space-between;
-    gap:8px; margin-top:14px; padding:10px 10px 4px; border-top:1px solid var(--line);
-    background:var(--base03); color:var(--base0); font-size:12px; font-weight:650}
+  .side-foot{position:sticky; bottom:0; margin-top:14px; padding:10px 10px 4px;
+    border-top:1px solid var(--line); background:var(--base03); color:var(--base0);
+    font-size:12px; font-weight:650}
+  .theme-control{display:flex; align-items:center; justify-content:space-between; gap:8px}
+  /* The only door to the account page from here: where shared links are
+     listed and turned off, and where sign-out is. */
+  .side-foot .account-link{display:block; margin:0 0 10px; color:var(--base1); text-decoration:none}
+  .side-foot .account-link:hover{color:var(--base2); text-decoration:underline}
+  .side-foot .account-link:focus-visible{outline:2px solid var(--blue); outline-offset:2px}
   #theme-select{font:inherit; color:var(--base1); background:var(--base02); border:1px solid var(--line);
     border-radius:7px; padding:5px 8px}
   #theme-select:focus-visible{outline:2px solid var(--blue); outline-offset:1px}
@@ -1050,6 +1056,8 @@
       <button type="submit">New thread</button>
     </form>
     <ol id="threads" class="threads"></ol>
+    <div class="side-foot">
+    <a class="account-link" href="/account">Account and shared links</a>
     <label class="theme-control" for="theme-select">
       Theme
       <select id="theme-select">
@@ -1060,6 +1068,7 @@
         <option value="black">Black</option>
       </select>
     </label>
+    </div>
   </aside>
   <main class="main">
     <ol id="turns" class="turns"></ol>

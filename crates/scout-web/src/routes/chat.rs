@@ -2370,6 +2370,14 @@ mod tests {
     }
 
     #[test]
+    fn the_chat_page_has_a_door_to_the_account_page() {
+        // Sharing says "turn the link off on your account page"; without
+        // this link there was no way there but typing the address.
+        let page = include_str!("../chat.html");
+        assert!(page.contains(r#"<a class="account-link" href="/account">"#));
+    }
+
+    #[test]
     fn the_chat_page_takes_its_theme_before_it_paints_and_offers_the_picker() {
         let page = include_str!("../chat.html");
         let script = page.find(r#"<script src="/theme.js"></script>"#).expect("the chat page does not load theme.js");

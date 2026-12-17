@@ -1,0 +1,72 @@
+[
+  {
+    "name": "no address, no change",
+    "in": "three brands, cheapest first",
+    "out": "three brands, cheapest first"
+  },
+  {
+    "name": "a bare address becomes a link that opens elsewhere and tells the shop nothing",
+    "in": "see https://example.com/a?b=1 now",
+    "out": "see <a href=\"https://example.com/a?b=1\" rel=\"noopener noreferrer\" target=\"_blank\">https://example.com/a?b=1</a> now"
+  },
+  {
+    "name": "the full stop that ends the sentence is not part of the address",
+    "in": "It is at https://example.com/beans.",
+    "out": "It is at <a href=\"https://example.com/beans\" rel=\"noopener noreferrer\" target=\"_blank\">https://example.com/beans</a>."
+  },
+  {
+    "name": "a run of closing punctuation is all left outside",
+    "in": "(https://example.com/a)?!",
+    "out": "(<a href=\"https://example.com/a\" rel=\"noopener noreferrer\" target=\"_blank\">https://example.com/a</a>)?!"
+  },
+  {
+    "name": "punctuation inside the address stays in it",
+    "in": "https://example.com/a,b;c:d end",
+    "out": "<a href=\"https://example.com/a,b;c:d\" rel=\"noopener noreferrer\" target=\"_blank\">https://example.com/a,b;c:d</a> end"
+  },
+  {
+    "name": "http as well as https",
+    "in": "http://example.com",
+    "out": "<a href=\"http://example.com\" rel=\"noopener noreferrer\" target=\"_blank\">http://example.com</a>"
+  },
+  {
+    "name": "two addresses, each its own link",
+    "in": "https://a.example and https://b.example",
+    "out": "<a href=\"https://a.example\" rel=\"noopener noreferrer\" target=\"_blank\">https://a.example</a> and <a href=\"https://b.example\" rel=\"noopener noreferrer\" target=\"_blank\">https://b.example</a>"
+  },
+  {
+    "name": "an address ends at a newline",
+    "in": "https://a.example\nnext line",
+    "out": "<a href=\"https://a.example\" rel=\"noopener noreferrer\" target=\"_blank\">https://a.example</a>\nnext line"
+  },
+  {
+    "name": "an address ends at a quote, which is never in an href",
+    "in": "say \"https://a.example\" twice",
+    "out": "say \"<a href=\"https://a.example\" rel=\"noopener noreferrer\" target=\"_blank\">https://a.example</a>\" twice"
+  },
+  {
+    "name": "an escaped ampersand stays escaped inside the address",
+    "in": "https://example.com/?a=1&amp;b=2",
+    "out": "<a href=\"https://example.com/?a=1&amp;b=2\" rel=\"noopener noreferrer\" target=\"_blank\">https://example.com/?a=1&amp;b=2</a>"
+  },
+  {
+    "name": "an escaped angle bracket after an address: the entity's own semicolon is taken for punctuation, in both",
+    "in": "https://example.com&gt;",
+    "out": "<a href=\"https://example.com&gt\" rel=\"noopener noreferrer\" target=\"_blank\">https://example.com&gt</a>;"
+  },
+  {
+    "name": "a scheme with nothing after it is not an address",
+    "in": "the prefix https:// alone",
+    "out": "the prefix https:// alone"
+  },
+  {
+    "name": "a word that only starts like a scheme",
+    "in": "httpx://example.com and https//example.com",
+    "out": "httpx://example.com and https//example.com"
+  },
+  {
+    "name": "other schemes are left as text",
+    "in": "javascript:alert(1) ftp://example.com",
+    "out": "javascript:alert(1) ftp://example.com"
+  }
+]

@@ -7,6 +7,7 @@ mod mirror;
 mod progress;
 mod scheduler;
 mod scope;
+mod share;
 mod text;
 mod webhook;
 

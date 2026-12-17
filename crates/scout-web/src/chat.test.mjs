@@ -14,6 +14,7 @@ import {
   traceLines, applyTraceFrame, traceDuration, isDebugCommand, keepFailedTurn,
   pendingRowsFor, freeRuns, freeDaysLine, freeDaysParts, stackRows, airportTitle, codeParts, codeTipPlace, fingerReaches, otherMailLines, otherMailDeleteLabel, handleProblem, readinessAlert,
   peopleLine, addedLabel, linkStateLine, tripBody, removePersonBody, handOverQuestion, handOverRefusal, tripAddressProblem, bookingAddress,
+  shareQuestion, shareFailure, sharedMark,
   ITINERARY_NOTE,
   CONFIRM_ARM_MS,
 } from './chat.js'
@@ -38,6 +39,14 @@ test('a url becomes a link and its surroundings stay escaped', () => {
   const out = linkify(escapeHtml('see https://example.com/a?b=1 <b>'))
   assert.match(out, /<a href="https:\/\/example\.com\/a\?b=1"/)
   assert.match(out, /&lt;b&gt;/)
+})
+
+test('linkify does what the shared cases say, as the server-side port must', () => {
+  // The same file is read by `linkify.rs`' test. A shared conversation is
+  // rendered on the server; this is what keeps it reading as the chat does.
+  const cases = JSON.parse(readFileSync(new URL('./linkify_cases.json', import.meta.url), 'utf8'))
+  assert.ok(cases.length >= 10)
+  for (const c of cases) assert.equal(linkify(c.in), c.out, c.name)
 })
 
 test('new content is followed only when the reader is already at the bottom', () => {
@@ -1443,4 +1452,27 @@ test('a decision names what is still to book apart, so its titles are not taken 
   assert.ok(alert.text.startsWith('segment 2 (EVN→AMS)'), alert.text)
   // Nothing to book, nothing apart.
   assert.equal(readinessAlert({ ...trip, to_book: [] }).booking, undefined)
+})
+
+test('sharing asks first, and says who will be able to read what', () => {
+  const q = shareQuestion('cheapest beans')
+  assert.match(q, /^Share "cheapest beans"\?/)
+  assert.match(q, /Anyone with the link can read everything said here so far, including what you wrote/)
+  assert.match(q, /What is said later is not added/)
+  assert.match(q, /account page/)
+})
+
+test('a share that was refused says why in the server\'s own words, and otherwise in ours', () => {
+  assert.equal(shareFailure(409, 'Nothing has been said here yet.'), 'Nothing has been said here yet.')
+  assert.equal(shareFailure(409, ''), 'Could not make a link. Try again.')
+  assert.equal(shareFailure(429, 'whatever'), 'Too many links asked for in a row. Give it a few minutes.')
+  // A 500 is our `sorry` page: markup, never shown as a sentence.
+  assert.equal(shareFailure(500, '<html>'), 'Could not make a link. Try again.')
+})
+
+test('a row is marked only when the thread has a live link', () => {
+  assert.equal(sharedMark({ shared: 0 }), null)
+  assert.equal(sharedMark({}), null)
+  assert.equal(sharedMark({ shared: 1 }), 'Shared: 1 public link')
+  assert.equal(sharedMark({ shared: 3 }), 'Shared: 3 public links')
 })

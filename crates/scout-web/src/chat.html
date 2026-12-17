@@ -298,6 +298,7 @@
      competes with the title for the column's width. */
   .threads .when.expiring{color:var(--danger-text); font-weight:600; flex:0 0 100%; order:1}
   .threads .pin{flex:none; display:flex; color:var(--blue)}
+  .threads li .shared{flex:none; color:var(--base01); font-size:12px}
   /* Pointing at a row trades its ambient metadata for its controls, the
      way a mail list does: 28px targets and a title cannot both fit a
      240px column, and once you are acting on a row its name and its
@@ -305,6 +306,7 @@
      can — the pin toggle in the tools, pressed, says the same thing in
      the same place. The expiry warning stays: it has its own line. */
   .threads li:hover .pin,.threads li.current .pin,.threads li:focus-within .pin,
+  .threads li:hover .shared,.threads li.current .shared,.threads li:focus-within .shared,
   .threads li:hover .when:not(.expiring),.threads li.current .when:not(.expiring),
   .threads li:focus-within .when:not(.expiring){display:none}
   /* Controls show on hover, on the current row, and — the keyboard's turn —

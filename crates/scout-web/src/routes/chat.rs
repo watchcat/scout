@@ -38,6 +38,7 @@ pub fn routes(auth: AuthState) -> Router {
         .route("/chat/threads/{id}/pin", post(pin_thread))
         .route("/chat/threads/{id}/delete", post(delete_thread))
         .route("/chat/threads/{id}/title", post(suggest_title))
+        .route("/chat/threads/{id}/share", post(share_thread))
         .route("/chat/debug", get(debug_state))
         .route("/chat/runs/{id}/trace", get(run_trace))
         // On the router rather than threaded through individual handlers —
@@ -765,6 +766,47 @@ async fn suggest_title(
             tracing::warn!(error = %e, account_id, "could not suggest a title");
             (StatusCode::BAD_GATEWAY, axum::Json(serde_json::json!({"error": "no title"})))
                 .into_response()
+        }
+    }
+}
+
+/// A public link to the thread as it stands. The copy is taken now; the
+/// thread is not changed and not made current.
+async fn share_thread(
+    axum::extract::State(auth): axum::extract::State<AuthState>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    headers: HeaderMap,
+) -> Response {
+    use scout_core::shared_threads::Shared;
+    let account_id = match thread_caller(&auth, &headers).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    // No model call, but a row a stranger can read: a happy clicker is
+    // bounded here, and the 50 cap bounds what can pile up.
+    if !auth.by_account.allow(&format!("share:{account_id}")) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+    let token = scout_core::shared_threads::fresh_token();
+    match scout_core::shared_threads::share(&auth.core, account_id, id, token).await {
+        Ok(Shared::Made(made)) => {
+            let base = auth.cfg.base_url.trim_end_matches('/');
+            axum::Json(serde_json::json!({
+                "url": format!("{base}/s/{}", made.token),
+                "token": made.token,
+            }))
+            .into_response()
+        }
+        Ok(Shared::NotFound) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Shared::Empty) => (StatusCode::CONFLICT, "Nothing has been said here yet.").into_response(),
+        Ok(Shared::Full) => (
+            StatusCode::CONFLICT,
+            "You have 50 shared links. Turn one off on your account page first.",
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, account_id, "could not share a thread");
+            sorry()
         }
     }
 }
@@ -1750,6 +1792,7 @@ mod tests {
             ("pin", r#"{"pinned":true}"#),
             ("delete", ""),
             ("title", ""),
+            ("share", ""),
         ] {
             let res = post_json_with_cookie(&app, &format!("/chat/threads/{theirs}/{path}"), &cookie, Some(&csrf), body).await;
             assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path} answered {}", res.status());
@@ -1780,6 +1823,48 @@ mod tests {
         let res = post_json_with_cookie(&app, &format!("/chat/threads/{id}/delete"), &cookie, Some(&csrf), "").await;
         assert_eq!(res.status(), StatusCode::NO_CONTENT);
         assert!(threads_json(&app, &cookie).await.as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sharing_a_thread_answers_with_an_address_that_opens() {
+        let (app, core, _dir) = test_app_with_a_round().await;
+        let account_id = admitted(&core, "777").await;
+        let id = scout_core::session::seed_exchange_for_tests(&core, account_id, "direct", "beans", "three").await.unwrap();
+        let cookie = crate::session::mint(TEST_KEY, account_id, DAY);
+        let csrf = crate::session::csrf_for(TEST_KEY, account_id);
+
+        let res = post_json_with_cookie(&app, &format!("/chat/threads/{id}/share"), &cookie, Some(&csrf), "").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let made: serde_json::Value = serde_json::from_str(&body_of(res).await).unwrap();
+        let token = made["token"].as_str().unwrap();
+        assert!(scout_core::shared_threads::is_token(token));
+        assert_eq!(made["url"], format!("https://example.com/s/{token}"));
+
+        let page = get(&app, &format!("/s/{token}")).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        assert!(body_of(page).await.contains("three"));
+
+        let list = threads_json(&app, &cookie).await;
+        assert_eq!(list[0]["shared"], 1, "the sidebar does not know the thread has a link");
+    }
+
+    #[tokio::test]
+    async fn sharing_needs_the_form_token_and_something_said() {
+        let (app, core, _dir) = test_app_with_a_round().await;
+        let account_id = admitted(&core, "777").await;
+        let id = scout_core::session::seed_exchange_for_tests(&core, account_id, "direct", "beans", "three").await.unwrap();
+        let cookie = crate::session::mint(TEST_KEY, account_id, DAY);
+        let csrf = crate::session::csrf_for(TEST_KEY, account_id);
+
+        let res = post_json_with_cookie(&app, &format!("/chat/threads/{id}/share"), &cookie, None, "").await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "shared without the form token");
+
+        let empty = post_json_with_cookie(&app, "/chat/threads", &cookie, Some(&csrf), "").await;
+        let empty: serde_json::Value = serde_json::from_str(&body_of(empty).await).unwrap();
+        let res = post_json_with_cookie(&app, &format!("/chat/threads/{}/share", empty["id"]), &cookie, Some(&csrf), "").await;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        assert_eq!(body_of(res).await, "Nothing has been said here yet.");
+        assert!(scout_core::shared_threads::list(&core, account_id).await.unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -2139,6 +2139,8 @@ pub struct ThreadRow {
     pub pinned: bool,
     /// RFC 3339, UTC.
     pub updated_at: String,
+    /// How many live public links were copied from this thread.
+    pub shared: i64,
 }
 
 /// A mail the extractor should read next, with enough of its state to
@@ -2978,12 +2980,14 @@ impl Store {
     pub fn threads_of(&self, account_id: i64) -> Result<Vec<ThreadRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, title, pinned, strftime(updated_at, '%Y-%m-%dT%H:%M:%SZ')
-             FROM conversations WHERE account_id = ? AND scope = 'direct'
-             ORDER BY pinned DESC, updated_at DESC, id DESC",
+            "SELECT c.id, c.title, c.pinned, strftime(c.updated_at, '%Y-%m-%dT%H:%M:%SZ'),
+                    (SELECT count(*) FROM shared_threads s
+                      WHERE s.conversation_id = c.id AND s.account_id = c.account_id)
+             FROM conversations c WHERE c.account_id = ? AND c.scope = 'direct'
+             ORDER BY c.pinned DESC, c.updated_at DESC, c.id DESC",
         )?;
         let rows = stmt.query_map(params![account_id], |r| {
-            Ok(ThreadRow { id: r.get(0)?, title: r.get(1)?, pinned: r.get(2)?, updated_at: r.get(3)? })
+            Ok(ThreadRow { id: r.get(0)?, title: r.get(1)?, pinned: r.get(2)?, updated_at: r.get(3)?, shared: r.get(4)? })
         })?;
         rows.map(|r| r.map_err(Into::into)).collect()
     }

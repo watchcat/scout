@@ -429,6 +429,7 @@ pub async fn threads(core: &Core, account_id: i64) -> anyhow::Result<Vec<scout_a
                 title: row.title,
                 pinned: row.pinned,
                 updated_at: row.updated_at,
+                shared: row.shared.max(0) as usize,
             })
             .collect())
     })
@@ -1260,6 +1261,23 @@ mod tests {
         assert_eq!(list.iter().filter(|t| t.current).count(), 1);
         assert!(list[1].current);
         assert_eq!(list[0].title.as_deref(), None, "seeding does not run the agent, so no title");
+    }
+
+    #[test]
+    fn a_threads_row_counts_its_live_links_and_only_its_own() {
+        let (s, _d) = crate::store::tests::test_store();
+        let me = s.account_for_telegram(11).unwrap();
+        let shared = s.start_conversation(me, "direct").unwrap();
+        let plain = s.start_conversation(me, "direct").unwrap();
+        s.insert_shared_thread(me, shared, "AAAAAAAAAAAAAAAAAAAAAA", None, "[]", 50).unwrap();
+        s.insert_shared_thread(me, shared, "BBBBBBBBBBBBBBBBBBBBBB", None, "[]", 50).unwrap();
+
+        let count = |id: i64| s.threads_of(me).unwrap().into_iter().find(|r| r.id == id).unwrap().shared;
+        assert_eq!(count(shared), 2);
+        assert_eq!(count(plain), 0);
+
+        s.delete_shared_thread(me, "AAAAAAAAAAAAAAAAAAAAAA").unwrap();
+        assert_eq!(count(shared), 1, "a link that was turned off is still counted");
     }
 
     #[tokio::test]

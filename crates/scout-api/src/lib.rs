@@ -270,6 +270,10 @@ pub struct Thread {
     /// to show "2h ago".
     pub updated_at: String,
     pub current: bool,
+    /// How many live public links were made from this thread. Absent from
+    /// an older server's answer, which is none.
+    #[serde(default)]
+    pub shared: usize,
 }
 
 /// One public link to a copy of a conversation, as its author's list
@@ -503,6 +507,7 @@ mod tests {
             pinned: true,
             updated_at: "2026-09-05T10:00:00Z".to_string(),
             current: false,
+            shared: 0,
         };
         let json = serde_json::to_value(&t).unwrap();
         assert_eq!(json["id"], 7);

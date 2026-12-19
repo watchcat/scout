@@ -48,13 +48,49 @@ With the person who asked for this spec, 2026-12-19:
    dates are still too dear and a date near them is under the threshold,
    Scout says so in one message and goes on watching the user's dates.
 
+7. **Two providers, by role.** A watch is read by a *range* provider,
+   one that prices a span of dates in a request, and confirmed by an
+   *exact* provider, one that prices a journey and names its flights.
+   Today there is one of each. More providers are coming, and the pair
+   will then be chosen from a list; the code is written against the two
+   roles and not against Ignav and Duffel.
+
 Mine, to be overruled if wrong:
 
-7. A fare watch counts toward the same 10 live watches, and at most 5 of
+8. A fare watch counts toward the same 10 live watches, and at most 5 of
    the 10 may be fares, because each check is billed.
-8. Ignav is required. Without `IGNAV_API_KEY` the tool is not registered.
+9. A range provider is required: today that is Ignav. Without `IGNAV_API_KEY` the tool is not registered.
    Duffel is optional: without it a hit is confirmed by Ignav's exact
    search alone and the message says "from".
+
+## Two roles
+
+| role | what it must do | today |
+|---|---|---|
+| range | price every departure date of a span, up to 31, in one request, with an optional fixed stay | Ignav `cheapest-dates` |
+| exact | price one journey on given dates and name the flights, saying for each whether the price can be paid as stated | the merged search: Duffel and Ignav together, or Ignav alone |
+
+Each is a trait with one method, and a provider that can do both
+implements both. `fare_pair(deps)` is the one place that says which two
+a watch gets; today it has nothing to choose between, and returns none
+when no range provider is configured, which is when `watch_fare` is not
+offered.
+
+Two things follow from the pair being a choice:
+
+- **A watch keeps its range provider.** Two providers price one route
+  differently, and a drop watch compares today's fare with the first,
+  so both must come from one source. The row names the provider
+  (`range_provider`), and every daily read goes to it. A provider that
+  is no longer configured answers nothing, which the seven-day rule
+  already ends with a message.
+- **The exact provider is chosen at each check.** A confirmation stands
+  by itself, so the best exact provider of the day is used; the row
+  keeps which one confirmed (`confirmed_by`).
+
+How a pair is chosen when there are several of each, by route, market
+or price, is not designed here. The seam is; the rule waits for the
+second provider.
 
 ## The watch
 
@@ -170,7 +206,7 @@ argument.
 1. Validate: codes, dates in the future, window length, target of one
    cent or more.
 2. Refuse, with a sentence, a route and dates this account already
-   watches, or an account at its limit (decision 7).
+   watches, or an account at its limit (decision 8).
 3. Read today's fare with the same reader the daily pass uses. This is
    billed and recorded as the account's flight search.
 4. Refuse when nothing was priced, or when the fare's currency is not
@@ -198,7 +234,7 @@ For each due watch:
    - `Unreadable`: Ignav answered and priced nothing, or only in another
      currency.
    - `Failed`: an HTTP error, a timeout, an answer that did not decode.
-   - `Refused` is not used; Ignav has no bot wall.
+   - `Refused` is not used; a fare provider has no bot wall.
 3. Decide, in a pure function, in cents:
    - target watch: a hit candidate when fare ≤ target;
    - drop watch: a hit candidate when fare ≤ first fare × 0.85.
@@ -247,9 +283,12 @@ own, so that it and the watch's ending are each sent exactly once.
 
 A hit says: the route, the dates, the price and its kind, the
 carrier and times of the flight found, the fare the watch started from,
-and where to book. The link is the one the desk already gives for that
-flight: Duffel's checkout for a bookable offer, Ignav's booking link
-otherwise.
+and where to book. For a flight Ignav found, that is the first seller's
+address from its booking-links lookup, an airline's before an agent's.
+For a Duffel offer there is no address in the message: Duffel's checkout
+link is single-use, expires a day after it is made, and opens on an
+empty search box, so the message ends "Reply here and I will get you a
+booking link", and the desk makes one when asked.
 
 Carrier names and anything else a provider wrote pass through the same
 tidying as a product's title, so a provider's text cannot put a link or
@@ -278,7 +317,9 @@ fare_watches
   target                                  DOUBLE, NULL  (NULL = drop watch)
   first_price, last_price, lowest_price   DOUBLE
   lowest_on                               DATE, NULL  (window: the date of last_price)
+  range_provider                          TEXT  (who reads it daily; never changes)
   confirmed_price                         DOUBLE, NULL
+  confirmed_by                            TEXT, NULL  (the exact provider that confirmed)
   offered_at                              TIMESTAMP, NULL  (the other-dates message)
   offered_on                              DATE, NULL
   offered_price                           DOUBLE, NULL
@@ -368,6 +409,8 @@ what searching costs.
 - Watching without being asked: a trip's route is not watched until its
   owner says so.
 - "Anywhere cheap" and windows over 31 days.
+- The rule that picks a pair from several providers, and any second
+  provider itself.
 - A history of daily fares, and a trigger measured against it.
 - Converting currencies.
 - Re-arming a watch after a hit, and a second other-dates message.

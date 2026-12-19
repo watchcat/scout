@@ -349,8 +349,9 @@ in [`docs/how-flight-search-works.md`](docs/how-flight-search-works.md).
   phone number
 - **Ranked in Rust from a stored catalog.** Plans live in DuckDB—loaded on
   start from a curated TOML file and refreshed in the background from
-  configured JSON feeds or the Airalo Partner API v2—and are filtered and
-  compared deterministically rather than guessed from search snippets. When
+  Airalo's public Travelpayouts XML feed (`airalo_xml`), configured JSON
+  feeds, or the Airalo Partner API v2—and are filtered and compared
+  deterministically rather than guessed from search snippets. When
   no voice or SMS plan covers the trip, Scout says so and offers the best
   data-only fallback instead of dropping the requirement quietly
 - **One regional plan vs. splitting across eSIMs.** For multi-country trips,

@@ -29,14 +29,19 @@ SGD = 0.74
 kind = "file"
 path = "./esim-catalog.example.toml"
 
-# 2. Airalo Partner API v2 (uncomment once client_id/client_secret are issued)
+# 2. Airalo public Travelpayouts XML product feed (200+ countries, no API key required)
+# [[source]]
+# kind = "airalo_xml"
+# url = "https://www.airalo.com/products.xml"
+
+# 3. Airalo Partner API v2 (uncomment once client_id/client_secret are issued)
 # [[source]]
 # kind = "airalo"
 # base_url = "https://partners-api.airalo.com"
 # client_id_env = "AIRALO_CLIENT_ID"
 # client_secret_env = "AIRALO_CLIENT_SECRET"
 
-# 3. Generic normalized JSON feed (for aggregators or partner feeds)
+# 4. Generic normalized JSON feed (for aggregators or partner feeds)
 # [[source]]
 # kind = "json_feed"
 # name = "partner-feed"

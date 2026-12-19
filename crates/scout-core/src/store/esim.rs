@@ -64,60 +64,37 @@ impl Store {
             )?;
 
             let incoming_ids: BTreeSet<&str> = batch.plans.iter().map(|p| p.id.as_str()).collect();
-            let mut plans_deactivated = 0usize;
-            for old_id in &existing_active {
-                if !incoming_ids.contains(old_id.as_str()) {
-                    conn.execute(
-                        "UPDATE esim_plans SET active = false, updated_at = current_timestamp WHERE id = ?",
-                        params![old_id],
-                    )?;
-                    plans_deactivated += 1;
-                }
-            }
+            let plans_deactivated = existing_active
+                .iter()
+                .filter(|old_id| !incoming_ids.contains(old_id.as_str()))
+                .count();
 
+            // Bulk-deactivate existing active plans and clear country mappings for this provider
+            // in two vectorized statements before bulk-appending the incoming batch.
+            conn.execute(
+                "DELETE FROM esim_plan_countries
+                 WHERE plan_id IN (SELECT id FROM esim_plans WHERE provider_id = ?)",
+                params![&batch.provider.id],
+            )?;
+            conn.execute(
+                "UPDATE esim_plans
+                 SET active = false, updated_at = current_timestamp
+                 WHERE provider_id = ? AND active = true",
+                params![&batch.provider.id],
+            )?;
+
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS _esim_stage;
+                 CREATE TEMP TABLE _esim_stage AS SELECT * FROM esim_plans LIMIT 0;",
+            )?;
+
+            let now_ts = fmt_ts(Utc::now());
             let mut plans_upserted = 0usize;
-            for plan in &batch.plans {
-                conn.execute(
-                    "INSERT INTO esim_plans (
-                         id, provider_id, external_id, name, scope, region_name,
-                         data_mb, unlimited, throttle_note, validity_days,
-                         has_voice, voice_minutes, voice_note,
-                         has_sms, sms_count, has_phone_number,
-                         hotspot_allowed, network_tech, price, currency, url,
-                         verified_at, active, updated_at
-                     ) VALUES (
-                         ?, ?, ?, ?, ?, ?,
-                         ?, ?, ?, ?,
-                         ?, ?, ?,
-                         ?, ?, ?,
-                         ?, ?, ?, ?, ?,
-                         CAST(? AS TIMESTAMP), true, current_timestamp
-                     )
-                     ON CONFLICT (id) DO UPDATE SET
-                         provider_id = excluded.provider_id,
-                         external_id = excluded.external_id,
-                         name = excluded.name,
-                         scope = excluded.scope,
-                         region_name = excluded.region_name,
-                         data_mb = excluded.data_mb,
-                         unlimited = excluded.unlimited,
-                         throttle_note = excluded.throttle_note,
-                         validity_days = excluded.validity_days,
-                         has_voice = excluded.has_voice,
-                         voice_minutes = excluded.voice_minutes,
-                         voice_note = excluded.voice_note,
-                         has_sms = excluded.has_sms,
-                         sms_count = excluded.sms_count,
-                         has_phone_number = excluded.has_phone_number,
-                         hotspot_allowed = excluded.hotspot_allowed,
-                         network_tech = excluded.network_tech,
-                         price = excluded.price,
-                         currency = excluded.currency,
-                         url = excluded.url,
-                         verified_at = excluded.verified_at,
-                         active = true,
-                         updated_at = excluded.updated_at",
-                    params![
+            let mut country_rows: Vec<(String, String)> = Vec::with_capacity(batch.plans.len() * 2);
+            {
+                let mut plan_appender = conn.appender("_esim_stage")?;
+                for plan in &batch.plans {
+                    plan_appender.append_row(params![
                         &plan.id,
                         &batch.provider.id,
                         &plan.external_id,
@@ -140,28 +117,35 @@ impl Store {
                         &plan.currency,
                         &plan.url,
                         fmt_ts(plan.verified_at),
-                    ],
-                )?;
+                        true,
+                        &now_ts,
+                    ])?;
 
-                conn.execute(
-                    "DELETE FROM esim_plan_countries WHERE plan_id = ?",
-                    params![&plan.id],
-                )?;
-
-                let unique_countries: BTreeSet<String> = plan
-                    .countries
-                    .iter()
-                    .map(|c| c.trim().to_ascii_uppercase())
-                    .filter(|c| !c.is_empty())
-                    .collect();
-                for cc in unique_countries {
-                    conn.execute(
-                        "INSERT INTO esim_plan_countries (plan_id, country_code) VALUES (?, ?)",
-                        params![&plan.id, &cc],
-                    )?;
+                    let unique_countries: BTreeSet<String> = plan
+                        .countries
+                        .iter()
+                        .map(|c| c.trim().to_ascii_uppercase())
+                        .filter(|c| !c.is_empty())
+                        .collect();
+                    for cc in unique_countries {
+                        country_rows.push((plan.id.clone(), cc));
+                    }
+                    plans_upserted += 1;
                 }
-                plans_upserted += 1;
+                plan_appender.flush()?;
             }
+
+            conn.execute_batch(
+                "DELETE FROM esim_plans WHERE id IN (SELECT id FROM _esim_stage);
+                 INSERT INTO esim_plans SELECT * FROM _esim_stage;
+                 DROP TABLE _esim_stage;",
+            )?;
+
+            let mut appender = conn.appender("esim_plan_countries")?;
+            for (plan_id, cc) in &country_rows {
+                appender.append_row(params![plan_id, cc])?;
+            }
+            appender.flush()?;
 
             Ok(SyncSummary {
                 provider_id: batch.provider.id.clone(),

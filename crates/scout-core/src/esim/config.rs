@@ -149,6 +149,9 @@ pub enum SourceConfig {
         client_id: Option<String>,
         client_secret: Option<String>,
     },
+    AiraloXml {
+        url: String,
+    },
 }
 
 fn parse_source(
@@ -218,7 +221,21 @@ fn parse_source(
                 client_secret,
             })
         }
-        other => bail!("unknown source kind '{other}'; expected 'file', 'json_feed', or 'airalo'"),
+        "airalo_xml" => {
+            let url = raw
+                .url
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| "https://www.airalo.com/products.xml".to_string());
+            let parsed = url::Url::parse(&url)
+                .with_context(|| format!("invalid airalo_xml url '{url}'"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                bail!("airalo_xml url must use http or https (got '{url}')");
+            }
+            Ok(SourceConfig::AiraloXml { url })
+        }
+        other => bail!(
+            "unknown source kind '{other}'; expected 'file', 'json_feed', 'airalo', or 'airalo_xml'"
+        ),
     }
 }
 
@@ -362,6 +379,10 @@ base_url = "https://partners-api.airalo.com/"
 client_id_env = "AIRALO_ID"
 client_secret_env = "AIRALO_SECRET"
 
+[[source]]
+kind = "airalo_xml"
+url = "https://www.airalo.com/products.xml"
+
 [affiliate.airalo]
 mode = "template"
 template = "https://tp.media/r?marker={partner_id}&p=8310&u={encoded_url}"
@@ -393,7 +414,7 @@ mode = "none"
         assert_eq!(cfg.settings.bundle_min_saving_cents, 150);
         assert_eq!(cfg.settings.bundle_min_saving_pct, 5);
         assert_eq!(cfg.fx.as_of.as_deref(), Some("2026-12-19"));
-        assert_eq!(cfg.sources.len(), 3);
+        assert_eq!(cfg.sources.len(), 4);
         assert!(cfg.has_remote_sources());
         assert_eq!(cfg.affiliates.skip_probe_hosts(), vec!["tp.media"]);
     }

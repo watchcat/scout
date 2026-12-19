@@ -2,6 +2,7 @@
 //! - [`FileAdapter`] — curated TOML catalog file (local, synchronous startup)
 //! - [`GenericFeedAdapter`] — normalized JSON HTTP feed (partner / aggregator)
 //! - [`AiraloAdapter`] — Airalo Partner API v2 (OAuth2 client_credentials + pagination)
+//! - [`AiraloXmlAdapter`] — Airalo public Travelpayouts Google-Merchant XML feed (`products.xml`)
 //!
 //! All network I/O runs strictly outside the DuckDB `Store` lock; database writes
 //! execute atomically per provider via [`Store::replace_esim_provider_plans`].
@@ -680,6 +681,333 @@ impl AiraloAdapter {
     }
 }
 
+/// Airalo public product feed adapter (Travelpayouts-documented Google Merchant RSS XML,
+/// e.g. `https://www.airalo.com/products.xml`).
+pub struct AiraloXmlAdapter;
+
+impl AiraloXmlAdapter {
+    pub async fn fetch(client: &reqwest::Client, url: &str) -> Result<ProviderBatch> {
+        let resp = client
+            .get(url)
+            .header("Accept", "application/xml, text/xml;q=0.9, */*;q=0.8")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (compatible; Goodscout/1.0; +https://goodscout.fyi)",
+            )
+            .send()
+            .await
+            .with_context(|| format!("Airalo XML feed request failed for {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(anyhow!(
+                "Airalo XML feed returned HTTP {status} for {url}"
+            ));
+        }
+        let body = resp
+            .text()
+            .await
+            .context("failed to read Airalo XML feed body")?;
+        Self::parse_xml(&body, Utc::now())
+    }
+
+    /// Parse Airalo's Google Merchant RSS XML (`<item>` with `<g:*>` fields) into a
+    /// normalized `ProviderBatch` for `provider_id = "airalo"`.
+    pub fn parse_xml(raw: &str, verified_at: DateTime<Utc>) -> Result<ProviderBatch> {
+        let provider = Provider {
+            id: "airalo".to_string(),
+            name: "Airalo".to_string(),
+            homepage: "https://www.airalo.com".to_string(),
+            source_kind: "airalo_xml".to_string(),
+            enabled: true,
+        };
+
+        let mut plans = Vec::new();
+        let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+        let mut cursor = raw;
+
+        while let Some(start) = cursor.find("<item>") {
+            let after_start = &cursor[start + "<item>".len()..];
+            let Some(end) = after_start.find("</item>") else {
+                break;
+            };
+            let block = &after_start[..end];
+            cursor = &after_start[end + "</item>".len()..];
+
+            if let Some(plan) = parse_airalo_xml_item(block, &provider, verified_at, &mut seen_ids)
+            {
+                plans.push(plan);
+            }
+        }
+
+        if plans.is_empty() {
+            return Err(anyhow!(
+                "Airalo XML feed yielded zero valid plans (check feed format)"
+            ));
+        }
+
+        Ok(ProviderBatch { provider, plans })
+    }
+}
+
+fn parse_airalo_xml_item(
+    block: &str,
+    provider: &Provider,
+    verified_at: DateTime<Utc>,
+    seen_ids: &mut BTreeSet<String>,
+) -> Option<Plan> {
+    let availability = xml_tag(block, "g:availability");
+    if let Some(ref av) = availability {
+        if !av.eq_ignore_ascii_case("in_stock") {
+            return None;
+        }
+    }
+    let lang = xml_tag(block, "g:custom_label_0");
+    if let Some(ref l) = lang {
+        if !l.is_empty() && !l.eq_ignore_ascii_case("EN") {
+            return None;
+        }
+    }
+
+    let ext_id = xml_tag(block, "g:id")?;
+    let title = xml_tag(block, "g:title")?;
+    let product_type = xml_tag(block, "g:product_type")?;
+    let price_raw = xml_tag(block, "g:price")?;
+    let link = xml_tag(block, "g:link")?;
+    if validate_http_url(&link, "airalo_xml link").is_err() {
+        return None;
+    }
+
+    let (price, currency) = parse_price_and_currency(&price_raw)?;
+
+    // Format: "esim > <region_bucket> > <destination> > <service_type> > <data> > <days>"
+    let parts: Vec<&str> = product_type
+        .split('>')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let dest_raw = parts[2];
+    let service_raw = parts[3].to_ascii_lowercase();
+
+    // Skip sub-national island SKUs whose destination does not correspond to a full ISO-2 country
+    // (e.g. Azores, Madeira, Canary Islands, Northern Cyprus) so they do not falsely claim to
+    // cover the entire mainland country.
+    let (scope, region_name, countries): (PlanScope, Option<String>, Vec<String>) =
+        if let Some(region_codes) = expand_region(dest_raw) {
+            let scope = if dest_raw.eq_ignore_ascii_case("global") {
+                PlanScope::Global
+            } else {
+                PlanScope::Regional
+            };
+            let label = title_case_words(dest_raw);
+            (
+                scope,
+                Some(label),
+                region_codes.iter().map(|c| (*c).to_string()).collect(),
+            )
+        } else if let Ok(cc) = resolve_country(dest_raw) {
+            // Skip "Scotland" local SKU to avoid duplicating full UK plans under GB with a
+            // sub-region title.
+            if dest_raw.eq_ignore_ascii_case("scotland") {
+                return None;
+            }
+            (PlanScope::Local, None, vec![cc])
+        } else {
+            return None;
+        };
+
+    let data_label = xml_tag(block, "g:custom_label_2")
+        .or_else(|| parts.get(4).map(|s| (*s).to_string()))?;
+    let (unlimited, data_mb) = parse_data_label(&data_label)?;
+
+    let days_label = xml_tag(block, "g:custom_label_3")
+        .or_else(|| parts.get(5).map(|s| (*s).to_string()))?;
+    let validity_days = parse_days_label(&days_label)?;
+
+    let full_id = format!("{}:{}", provider.id, ext_id);
+    if !seen_ids.insert(full_id.clone()) {
+        return None;
+    }
+
+    let is_voice_text = service_raw.contains("voice") || service_raw.contains("text");
+    let (has_voice, voice_minutes, voice_note, has_sms, sms_count, has_phone_number) =
+        if is_voice_text {
+            parse_voice_sms_from_title(&title)
+        } else {
+            (false, None, None, false, None, false)
+        };
+
+    let throttle_note = if unlimited {
+        Some("Fair-use speed throttling may apply after high daily usage.".to_string())
+    } else {
+        None
+    };
+
+    Some(Plan {
+        id: full_id,
+        provider_id: provider.id.clone(),
+        provider_name: provider.name.clone(),
+        external_id: ext_id,
+        name: title,
+        scope,
+        region_name,
+        countries,
+        data_mb,
+        unlimited,
+        throttle_note,
+        validity_days,
+        has_voice,
+        voice_minutes,
+        voice_note,
+        has_sms,
+        sms_count,
+        has_phone_number,
+        hotspot_allowed: Some(true),
+        network_tech: None,
+        price,
+        currency,
+        url: link,
+        verified_at,
+    })
+}
+
+fn xml_tag(block: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = block.find(&open)? + open.len();
+    let rest = &block[start..];
+    let end = rest.find(&close)?;
+    let inner = rest[..end].trim();
+    let text = if let Some(stripped) = inner
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+    {
+        stripped.trim().to_string()
+    } else {
+        unescape_xml(inner)
+    };
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn unescape_xml(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+fn parse_price_and_currency(raw: &str) -> Option<(f64, String)> {
+    let mut parts = raw.split_whitespace();
+    let num_str = parts.next()?;
+    let cur_str = parts.next()?;
+    let price: f64 = num_str.parse().ok()?;
+    if !price.is_finite() || price <= 0.0 {
+        return None;
+    }
+    let cur = cur_str.trim().to_ascii_uppercase();
+    if cur.len() != 3 || !cur.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some((price, cur))
+}
+
+fn parse_data_label(raw: &str) -> Option<(bool, Option<i64>)> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.starts_with("unlimited") {
+        return Some((true, None));
+    }
+    let mut parts = lower.split_whitespace();
+    let num: f64 = parts.next()?.parse().ok()?;
+    if !num.is_finite() || num <= 0.0 {
+        return None;
+    }
+    let unit = parts.next()?;
+    let mb = match unit {
+        "gb" => (num * 1000.0).round() as i64,
+        "mb" => num.round() as i64,
+        _ => return None,
+    };
+    (mb > 0).then_some((false, Some(mb)))
+}
+
+fn parse_days_label(raw: &str) -> Option<u32> {
+    let num_str = raw.split_whitespace().next()?;
+    let days: u32 = num_str.parse().ok()?;
+    (days > 0).then_some(days)
+}
+
+fn parse_voice_sms_from_title(
+    title: &str,
+) -> (bool, Option<u32>, Option<String>, bool, Option<u32>, bool) {
+    let lower = title.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut voice_minutes: Option<u32> = None;
+    let mut voice_unlimited = false;
+    let mut sms_count: Option<u32> = None;
+    let mut sms_unlimited = false;
+
+    for (i, &tok) in tokens.iter().enumerate() {
+        if matches!(tok, "min" | "mins" | "minute" | "minutes") && i > 0 {
+            if tokens[i - 1] == "unlimited" {
+                voice_unlimited = true;
+            } else if let Ok(n) = tokens[i - 1].parse::<u32>() {
+                voice_minutes = Some(n);
+            }
+        }
+        if tok == "sms" && i > 0 {
+            if tokens[i - 1] == "unlimited" {
+                sms_unlimited = true;
+            } else if let Ok(n) = tokens[i - 1].parse::<u32>() {
+                sms_count = Some(n);
+            }
+        }
+    }
+
+    let voice_note = if voice_unlimited {
+        Some("Unlimited local calls".to_string())
+    } else {
+        voice_minutes.map(|m| format!("{m} min calls"))
+    };
+    let has_voice = voice_unlimited || voice_minutes.is_some() || lower.contains("call");
+    let has_sms = sms_unlimited || sms_count.is_some() || lower.contains("sms");
+    let has_phone_number = has_voice;
+    (
+        has_voice,
+        voice_minutes,
+        voice_note,
+        has_sms,
+        sms_count,
+        has_phone_number,
+    )
+}
+
+fn title_case_words(raw: &str) -> String {
+    raw.split_whitespace()
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Synchronously load all configured `file` sources into DuckDB (used at startup).
 pub fn sync_file_sources(config: &EsimConfig, store: &Store) -> Vec<SyncOutcome> {
     let mut outcomes = Vec::new();
@@ -832,6 +1160,20 @@ pub async fn sync_all(
                     .await,
                 );
             }
+            SourceConfig::AiraloXml { url } => {
+                let started = Utc::now();
+                let fetch_res = AiraloXmlAdapter::fetch(client, url).await;
+                outcomes.push(
+                    persist_remote_batch(
+                        Arc::clone(&store),
+                        "airalo".to_string(),
+                        "airalo_xml".to_string(),
+                        started,
+                        fetch_res,
+                    )
+                    .await,
+                );
+            }
         }
     }
 
@@ -847,7 +1189,7 @@ pub async fn sync_esim_from_paths(
     let cfg = EsimConfig::from_file(config_path)?;
     let store = Arc::new(Store::open(db_path)?);
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(60))
         .build()?;
     let outcomes = sync_all(&cfg, Arc::clone(&store), &client).await;
     let stats = tokio::task::spawn_blocking(move || store.esim_catalog_stats()).await??;
@@ -1187,5 +1529,90 @@ verified_at = "2026-12-19"
         let batches = FileAdapter::load(&cat_path).unwrap();
         assert!(batches.len() >= 5);
         assert!(batches.iter().map(|b| b.plans.len()).sum::<usize>() >= 14);
+    }
+
+    #[tokio::test]
+    async fn airalo_xml_adapter_parses_local_unlimited_voice_and_global_plans() {
+        let server = MockServer::start().await;
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<rss xmlns:g="http://base.google.com/ns/1.0">
+ <channel>
+  <item>
+   <g:id>23532</g:id>
+   <g:title><![CDATA[Unlimited GB Armenia travel eSIM valid for 7 days]]></g:title>
+   <g:product_type>esim &gt; europe &amp; cis &gt; armenia &gt; data &gt; unlimited &gt; 7 days</g:product_type>
+   <g:price>39.00 USD</g:price>
+   <g:availability>in_stock</g:availability>
+   <g:custom_label_0>EN</g:custom_label_0>
+   <g:custom_label_2>Unlimited GB</g:custom_label_2>
+   <g:custom_label_3>7 Days</g:custom_label_3>
+   <g:link>https://www.airalo.com/armenia-esim/arpi-telecom-7days-unlimited?currency=USD</g:link>
+  </item>
+  <item>
+   <g:id>21350</g:id>
+   <g:title><![CDATA[Global (international) travel eSIM | 10 GB, 100 mins of local calls, 100 SMS valid for 180 days in 168 countries]]></g:title>
+   <g:product_type>esim &gt; global &gt; global &gt; data-voice-text &gt; 10 gb &gt; 180 days</g:product_type>
+   <g:price>79.00 USD</g:price>
+   <g:availability>in_stock</g:availability>
+   <g:custom_label_0>EN</g:custom_label_0>
+   <g:custom_label_2>10 GB</g:custom_label_2>
+   <g:custom_label_3>180 Days</g:custom_label_3>
+   <g:link>https://www.airalo.com/global-esim/discover+-in-180days-10gb?currency=USD</g:link>
+  </item>
+  <item>
+   <g:id>99999</g:id>
+   <g:title><![CDATA[5 GB Canary Islands travel eSIM valid for 30 days]]></g:title>
+   <g:product_type>esim &gt; other &gt; canary islands &gt; data &gt; 5 gb &gt; 30 days</g:product_type>
+   <g:price>15.00 USD</g:price>
+   <g:availability>in_stock</g:availability>
+   <g:custom_label_0>EN</g:custom_label_0>
+   <g:custom_label_2>5 GB</g:custom_label_2>
+   <g:custom_label_3>30 Days</g:custom_label_3>
+   <g:link>https://www.airalo.com/canary-islands-esim/test</g:link>
+  </item>
+ </channel>
+</rss>"#;
+
+        Mock::given(method("GET"))
+            .and(path("/products.xml"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(xml))
+            .mount(&server)
+            .await;
+
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("esim_xml.duckdb");
+        let store = Arc::new(Store::open(db.to_str().unwrap()).unwrap());
+        let client = reqwest::Client::new();
+
+        let cfg = EsimConfig {
+            settings: RankSettings::default(),
+            sync_interval_hours: 12,
+            fx: FxTable::default(),
+            sources: vec![SourceConfig::AiraloXml {
+                url: format!("{}/products.xml", server.uri()),
+            }],
+            affiliates: AffiliateDecorator::default(),
+        };
+
+        let outcomes = sync_all(&cfg, Arc::clone(&store), &client).await;
+        assert_eq!(outcomes.len(), 1);
+        let summary = outcomes[0].result.as_ref().unwrap();
+        assert_eq!(summary.plans_upserted, 2); // Canary Islands sub-territory skipped
+
+        let am_plans = store.esim_plans_for_countries(&["AM".into()]).unwrap();
+        assert_eq!(am_plans.len(), 2); // local Armenia Unlimited + Global Discover+
+        let unlim = am_plans.iter().find(|p| p.external_id == "23532").unwrap();
+        assert!(unlim.unlimited);
+        assert_eq!(unlim.validity_days, 7);
+        assert_eq!(unlim.price, 39.0);
+        assert_eq!(unlim.countries, vec!["AM"]);
+
+        let global = am_plans.iter().find(|p| p.external_id == "21350").unwrap();
+        assert_eq!(global.scope, PlanScope::Global);
+        assert!(global.has_voice);
+        assert_eq!(global.voice_minutes, Some(100));
+        assert!(global.has_sms);
+        assert_eq!(global.sms_count, Some(100));
+        assert!(global.has_phone_number);
     }
 }

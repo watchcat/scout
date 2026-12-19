@@ -28,7 +28,9 @@ fn normalise_key(raw: &str) -> String {
         if c.is_ascii_alphanumeric() {
             out.push(c);
             last_space = false;
-        } else if (c.is_whitespace() || matches!(c, '-' | '_' | '.' | '\'' | ',' | '&')) && !last_space {
+        } else if (c.is_whitespace() || matches!(c, '-' | '_' | '.' | '\'' | ',' | '&' | '(' | ')'))
+            && !last_space
+        {
             out.push(' ');
             last_space = true;
         }
@@ -118,9 +120,10 @@ pub fn expand_region(region: &str) -> Option<&'static [&'static str]> {
         "southeast asia" | "sea" => Some(REGION_SOUTHEAST_ASIA),
         "north america" => Some(REGION_NORTH_AMERICA),
         "latin america" | "latam" => Some(REGION_LATIN_AMERICA),
-        "middle east" | "mena" => Some(REGION_MIDDLE_EAST),
+        "caribbean" | "caribbean islands" => Some(REGION_CARIBBEAN),
+        "middle east" | "mena" | "middle east and north africa" => Some(REGION_MIDDLE_EAST),
         "oceania" => Some(REGION_OCEANIA),
-        "africa" => Some(REGION_AFRICA),
+        "africa" | "africa safari" => Some(REGION_AFRICA),
         "global" | "global major" | "worldwide" => Some(REGION_GLOBAL_MAJOR),
         _ => None,
     }
@@ -156,8 +159,13 @@ const REGION_LATIN_AMERICA: &[&str] = &[
     "PY", "SV", "UY",
 ];
 
+const REGION_CARIBBEAN: &[&str] = &[
+    "AG", "AI", "AW", "BB", "BM", "BQ", "BS", "CW", "DM", "DO", "GD", "GP", "HT", "JM", "KN",
+    "KY", "LC", "MF", "MQ", "MS", "PR", "SX", "TC", "TT", "VC", "VG", "VI",
+];
+
 const REGION_MIDDLE_EAST: &[&str] = &[
-    "AE", "BH", "EG", "IL", "JO", "KW", "OM", "QA", "SA", "TR",
+    "AE", "BH", "DZ", "EG", "IL", "JO", "KW", "LB", "MA", "OM", "PS", "QA", "SA", "TN", "TR",
 ];
 
 const REGION_OCEANIA: &[&str] = &["AU", "FJ", "NZ"];
@@ -166,16 +174,18 @@ const REGION_AFRICA: &[&str] = &[
     "BW", "EG", "GH", "KE", "MA", "MU", "NA", "NG", "RW", "SN", "TN", "TZ", "UG", "ZA",
 ];
 
-/// Broad worldwide travel footprint (~105 major destinations covered by global eSIMs).
+/// Broad worldwide travel footprint (~140 destinations covered by global eSIMs).
 const REGION_GLOBAL_MAJOR: &[&str] = &[
-    "AD", "AE", "AL", "AR", "AT", "AU", "BA", "BD", "BE", "BG", "BH", "BN", "BO", "BR", "BW",
-    "CA", "CH", "CL", "CN", "CO", "CR", "CY", "CZ", "DE", "DK", "DO", "EC", "EE", "EG", "ES",
-    "FI", "FJ", "FR", "GB", "GE", "GH", "GR", "GT", "HK", "HN", "HR", "HU", "ID", "IE", "IL",
-    "IN", "IS", "IT", "JM", "JO", "JP", "KE", "KH", "KR", "KW", "KZ", "LA", "LI", "LK", "LT",
-    "LU", "LV", "MA", "MD", "ME", "MK", "MO", "MT", "MU", "MX", "MY", "NA", "NG", "NI", "NL",
-    "NO", "NZ", "OM", "PA", "PE", "PH", "PK", "PL", "PR", "PT", "PY", "QA", "RO", "RS", "RW",
-    "SA", "SE", "SG", "SI", "SK", "SN", "SV", "TH", "TN", "TR", "TW", "TZ", "UA", "UG", "US",
-    "UY", "UZ", "VN", "ZA",
+    "AD", "AE", "AG", "AL", "AM", "AR", "AT", "AU", "AW", "AZ", "BA", "BB", "BD", "BE", "BG",
+    "BH", "BM", "BN", "BO", "BR", "BS", "BW", "CA", "CH", "CI", "CL", "CM", "CN", "CO", "CR",
+    "CW", "CY", "CZ", "DE", "DK", "DO", "DZ", "EC", "EE", "EG", "ES", "FI", "FJ", "FO", "FR",
+    "GA", "GB", "GD", "GE", "GG", "GH", "GI", "GL", "GP", "GR", "GT", "GU", "HK", "HN", "HR",
+    "HU", "ID", "IE", "IL", "IM", "IN", "IS", "IT", "JE", "JM", "JO", "JP", "KE", "KG", "KH",
+    "KN", "KR", "KW", "KY", "KZ", "LA", "LC", "LI", "LK", "LT", "LU", "LV", "MA", "MC", "MD",
+    "ME", "MG", "MK", "MN", "MO", "MQ", "MT", "MU", "MV", "MX", "MY", "NA", "NG", "NI", "NL",
+    "NO", "NP", "NZ", "OM", "PA", "PE", "PH", "PK", "PL", "PR", "PT", "PY", "QA", "RE", "RO",
+    "RS", "RW", "SA", "SC", "SE", "SG", "SI", "SK", "SN", "SV", "TC", "TH", "TJ", "TN", "TR",
+    "TT", "TW", "TZ", "UA", "UG", "US", "UY", "UZ", "VC", "VG", "VI", "VN", "XK", "ZA", "ZM",
 ];
 
 /// Common English and travel aliases (pre-normalised lowercase ASCII).
@@ -232,6 +242,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("tanzania", "TZ"),
     ("moldova", "MD"),
     ("palestine", "PS"),
+    ("palestine state of", "PS"),
     ("ivory coast", "CI"),
     ("cote d ivoire", "CI"),
     ("cape verde", "CV"),
@@ -274,6 +285,10 @@ const ALIASES: &[(&str, &str)] = &[
     ("sao tome and principe", "ST"),
     ("slovak republic", "SK"),
     ("swiss", "CH"),
+    ("sint maarten dutch part", "SX"),
+    ("saint martin french part", "MF"),
+    ("virgin islands u s", "VI"),
+    ("us virgin islands", "VI"),
 ];
 
 /// Full ISO 3166-1 alpha-2 table (plus `XK` for Kosovo, widely used by eSIM carriers).

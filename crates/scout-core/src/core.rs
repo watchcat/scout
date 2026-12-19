@@ -331,7 +331,7 @@ impl Core {
             return Vec::new();
         };
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(60))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let store = std::sync::Arc::new(self.deps.store.clone());

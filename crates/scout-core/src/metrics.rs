@@ -173,6 +173,7 @@ pub struct Metrics {
     lock_wait: Histogram,
     search_calls: Counter,
     search_results: Counter,
+    flight_provider_answers: Counter,
     model_tokens: Counter,
     delivery_terms: Counter,
     shop_pages: Counter,
@@ -215,6 +216,7 @@ impl Default for Metrics {
             lock_wait: Histogram::new(LOCK_BUCKETS),
             search_calls: Counter::new(&["queries"]),
             search_results: Counter::new(&["source", "outcome"]),
+            flight_provider_answers: Counter::new(&["provider", "outcome"]),
             model_tokens: Counter::new(&["kind"]),
             delivery_terms: Counter::new(&["outcome"]),
             shop_pages: Counter::new(&["outcome"]),
@@ -355,6 +357,13 @@ impl Metrics {
         self.search_results.add_n(&[source, outcome], n as u64);
     }
 
+    /// What one flight provider answered one search with: `flights`,
+    /// `empty` or `failed`. Nuitee reports its own failures as an empty
+    /// answer, so its share of `empty` is the only place they show.
+    pub fn flight_provider_answer(&self, provider: &str, outcome: &str) {
+        self.flight_provider_answers.add(&[provider, outcome]);
+    }
+
     /// A run's tokens, as the provider reported them, when the run closes.
     pub fn model_tokens(&self, tokens: crate::store::Tokens) {
         let n = |v: i64| u64::try_from(v).unwrap_or(0);
@@ -475,6 +484,7 @@ impl Metrics {
         self.delivery_terms.render(&mut out, "scout_delivery_terms_total", "Shops whose delivery terms a comparison wanted, by what came of it: kept (answered from the table), what a read made of the shop's page (terms, not_delivered, depends, silent, no_page, unread), spent (past the request's allowance of new shops) or late (the read outran its deadline); and no_country, once a comparison that had offers to ask about when the profile names no delivery country.");
         self.shop_pages.render(&mut out, "scout_shop_desk_pages_total", "Pages the shop desk was asked to read in a browser, by what came of it: offer (a page wrote the price reported), unverified (none did), nothing (no price reported), refused (the address is one no session opens, or the session was over at its first page), failed (no session could be opened).");
         self.compared_offers.render(&mut out, "scout_compared_offers_total", "Offers compare_prices ranked, by where their shipping came from: offer (the model handed it over), delivery_page (the shop's kept terms) or unknown.");
+        self.flight_provider_answers.render(&mut out, "scout_flight_provider_answers_total", "Answers to one flight search by provider and what it was: flights, empty or failed. Nuitee answers its own upstream failures as empty.");
         self.search_results.render(&mut out, "scout_search_results_total", "Hits from search_web calls, by source (kagi_N is the Nth query, kagi_1 the user's own) and what became of them: kept for the model, a duplicate of an earlier entry, or cut for want of room.");
         self.model_calls.render(&mut out, "scout_model_calls_total", "Model calls, one per target tried, by role, provider, model and how each ended: ok, cached, empty (all reasoning, nothing said), failed, timeout.");
         self.model_call_tokens.render(&mut out, "scout_model_call_tokens_total", "Tokens the model calls used, by role, provider, model and kind; cached is part of input and reasoning part of output.");
@@ -716,6 +726,17 @@ pub fn global() -> &'static Metrics {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_flight_providers_answers_are_counted_by_what_they_were() {
+        let m = super::Metrics::default();
+        m.flight_provider_answer("nuitee", "empty");
+        m.flight_provider_answer("nuitee", "empty");
+        m.flight_provider_answer("duffel", "flights");
+        let page = m.render();
+        assert!(page.contains("scout_flight_provider_answers_total{provider=\"nuitee\",outcome=\"empty\"} 2\n"), "{page}");
+        assert!(page.contains("scout_flight_provider_answers_total{provider=\"duffel\",outcome=\"flights\"} 1\n"), "{page}");
+    }
+
     use super::*;
 
     fn line<'a>(page: &'a str, start: &str) -> Option<&'a str> {

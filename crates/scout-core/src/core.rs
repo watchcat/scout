@@ -208,8 +208,17 @@ impl Core {
             markup_rate = cfg.duffel_markup_rate,
             links = cfg.duffel_links_enabled,
             ignav = cfg.ignav_api_key.is_some(),
+            nuitee = cfg.nuitee_api_key.is_some(),
             "flight search"
         );
+        let nuitee = cfg.nuitee_api_key.clone().map(|key| {
+            crate::tools::nuitee::NuiteeClient::new(http.clone(), key, cfg.nuitee_base_url.clone())
+                .with_currency(&cfg.nuitee_currency)
+        });
+        // A sandbox key answers like a real one, with flights nobody flies.
+        if nuitee.as_ref().is_some_and(|client| client.is_sandbox()) {
+            tracing::warn!("NUITEE_API_KEY is a sandbox key: the flights Nuitee returns are invented");
+        }
 
         // The pod's sessions, for the shop desk, where the desk is on for
         // anyone. `Config` has already refused a desk with no pod.
@@ -266,6 +275,7 @@ impl Core {
             shown: std::sync::Arc::new(crate::tools::shown::ShownFlights::default()),
             running: std::sync::Arc::new(dashmap::DashSet::new()),
             runs: std::sync::Arc::new(tokio::sync::Semaphore::new(crate::run::MAX_CONCURRENT_RUNS)),
+            nuitee,
             ignav: cfg.ignav_api_key.clone().map(|key| {
                 crate::tools::ignav::IgnavClient::new(
                     http_for_ignav,
@@ -398,6 +408,12 @@ impl Core {
     /// a return type of `Store` is itself what keeps this in here.
     pub(crate) fn store(&self) -> crate::store::Store {
         self.deps.store.clone()
+    }
+
+    /// Whether Nuitee is answering from its sandbox, where the flights are
+    /// invented: `/stat` says so beside what was asked of it.
+    pub(crate) fn nuitee_is_sandbox(&self) -> bool {
+        self.deps.nuitee.as_ref().is_some_and(|client| client.is_sandbox())
     }
 
     /// Something is waiting. Wakes a drain that is asleep; harmless if none
@@ -942,7 +958,7 @@ impl Core {
     /// `fare_watch_pass::check_due`. No model is asked anything.
     async fn check_fare_watches(&self) -> anyhow::Result<crate::watch::Pass> {
         use crate::fare_watch_pass::{check_due, fare_pair, FarePair, NoProvider};
-        let pair = fare_pair(self.deps.ignav.as_ref(), self.deps.duffel.as_ref());
+        let pair = fare_pair(self.deps.ignav.as_ref(), self.deps.duffel.as_ref(), self.deps.nuitee.as_ref());
         let (store, metrics) = (self.store(), self.deps.metrics);
         let now = chrono::Utc::now().naive_utc();
         // In a task of its own, as the price pass is: a panic in it comes

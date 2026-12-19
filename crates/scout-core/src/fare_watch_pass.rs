@@ -63,11 +63,12 @@ pub(crate) struct FarePair<R: RangeFares, E: ExactFares> {
 /// Ignav's cheapest-dates search.
 pub(crate) struct IgnavRange(pub IgnavClient);
 
-/// The merged search: Duffel and Ignav together, or Ignav alone. Its
-/// name is "duffel+ignav" or "ignav".
+/// The merged search: Ignav, with Duffel and Nuitee where they are
+/// configured. Its name lists them, "duffel+ignav+nuitee" at the fullest.
 pub(crate) struct MergedExact {
     pub ignav: IgnavClient,
     pub duffel: Option<DuffelClient>,
+    pub nuitee: Option<crate::tools::nuitee::NuiteeClient>,
 }
 
 /// The pair this install watches fares with, or `None` when it has no
@@ -76,11 +77,12 @@ pub(crate) struct MergedExact {
 pub(crate) fn fare_pair(
     ignav: Option<&IgnavClient>,
     duffel: Option<&DuffelClient>,
+    nuitee: Option<&crate::tools::nuitee::NuiteeClient>,
 ) -> Option<FarePair<IgnavRange, MergedExact>> {
     let ignav = ignav?;
     Some(FarePair {
         range: IgnavRange(ignav.clone()),
-        exact: MergedExact { ignav: ignav.clone(), duffel: duffel.cloned() },
+        exact: MergedExact { ignav: ignav.clone(), duffel: duffel.cloned(), nuitee: nuitee.cloned() },
     })
 }
 
@@ -206,9 +208,11 @@ impl RangeFares for IgnavRange {
 
 impl ExactFares for MergedExact {
     fn name(&self) -> &'static str {
-        match self.duffel {
-            Some(_) => "duffel+ignav",
-            None => "ignav",
+        match (&self.duffel, &self.nuitee) {
+            (Some(_), Some(_)) => "duffel+ignav+nuitee",
+            (Some(_), None) => "duffel+ignav",
+            (None, Some(_)) => "ignav+nuitee",
+            (None, None) => "ignav",
         }
     }
 
@@ -232,7 +236,21 @@ impl ExactFares for MergedExact {
         };
         let mut flights =
             merged_search(
-                Providers { duffel: self.duffel.as_ref(), ignav: Some(&in_market(&self.ignav, watch)), nuitee: None },
+                Providers {
+                    duffel: self.duffel.as_ref(),
+                    ignav: Some(&in_market(&self.ignav, watch)),
+                    // Asked in the watch's own currency and market, as the
+                    // range was read: a fare in any other is never compared.
+                    nuitee: self
+                        .nuitee
+                        .clone()
+                        .map(|client| match &watch.market {
+                            Some(market) => client.with_market(market),
+                            None => client,
+                        })
+                        .map(|client| client.with_currency(currency))
+                        .as_ref(),
+                },
                 &query,
             )
             .await
@@ -272,7 +290,11 @@ impl MergedExact {
     /// for a reply instead. An Ignav fare names its first seller, kept only
     /// when it is an address the message may carry.
     async fn booking_link(&self, flight: &Flight) -> Option<String> {
-        if flight.price_status.is_bookable() || flight.offer_id.trim().is_empty() {
+        // Only an Ignav fare has a link asked for here. Nuitee's takes
+        // eleven seconds and draws on an allowance, for a page whose price
+        // is its own; the message says "from" and the desk fetches the link
+        // when the traveller asks.
+        if flight.source != crate::tools::duffel::Source::Ignav || flight.offer_id.trim().is_empty() {
             return None;
         }
         let links = self.ignav.booking_links(flight.offer_id.trim()).await.ok()?;
@@ -1934,11 +1956,11 @@ mod tests {
         let http = reqwest::Client::new();
         let ignav = IgnavClient::new(http.clone(), "key".to_string(), "http://127.0.0.1:9".to_string());
         let duffel = DuffelClient::new(http, "key".to_string(), "http://127.0.0.1:9".to_string());
-        assert!(fare_pair(None, None).is_none());
-        assert!(fare_pair(None, Some(&duffel)).is_none(), "Duffel alone confirms but never reads");
-        let alone = fare_pair(Some(&ignav), None).unwrap();
+        assert!(fare_pair(None, None, None).is_none());
+        assert!(fare_pair(None, Some(&duffel), None).is_none(), "Duffel alone confirms but never reads");
+        let alone = fare_pair(Some(&ignav), None, None).unwrap();
         assert_eq!((alone.range.name(), alone.exact.name()), ("ignav", "ignav"));
-        let both = fare_pair(Some(&ignav), Some(&duffel)).unwrap();
+        let both = fare_pair(Some(&ignav), Some(&duffel), None).unwrap();
         assert_eq!((both.range.name(), both.exact.name()), ("ignav", "duffel+ignav"));
         assert_eq!(alone.range.max_days(), CALENDAR_MAX_DAYS);
     }
@@ -2040,6 +2062,7 @@ mod tests {
                 "key".to_string(),
                 duffel_server.uri(),
             )),
+            nuitee: None,
         };
         let query = FareQuery {
             origin: "AMS".to_string(),
@@ -2063,6 +2086,59 @@ mod tests {
         assert_eq!(found.by, "duffel+ignav");
         for asked in ignav_server.received_requests().await.unwrap() {
             assert_eq!(asked.url.path(), "/fares/one-way", "no booking lookup for a bookable fare");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fare_only_nuitee_finds_confirms_as_a_from_price_with_no_link() {
+        // Ignav finds nothing that day and Nuitee does: the hit is real,
+        // its price is not one Scout can sell, and no link is asked for.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/fares/round-trip"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"itineraries": []})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/flights/rates"))
+            .and(wiremock::matchers::body_partial_json(json!({"currency": "EUR", "country": "NL", "adults": 1})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(include_str!("tools/nuitee_fixtures/return_direct.json"), "application/json"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let exact = MergedExact {
+            ignav: IgnavClient::new(reqwest::Client::new(), "key".to_string(), server.uri()),
+            duffel: None,
+            // Its own default is dollars here, to show the watch's currency wins.
+            nuitee: Some(
+                crate::tools::nuitee::NuiteeClient::new(reqwest::Client::new(), "sand_k".to_string(), server.uri())
+                    .with_currency("USD"),
+            ),
+        };
+        assert_eq!(exact.name(), "ignav+nuitee");
+        let query = FareQuery {
+            origin: "AMS".to_string(),
+            destination: "LIS".to_string(),
+            adults: 1,
+            cabin_class: None,
+            max_connections: None,
+            market: Some("NL".to_string()),
+            stay_days: None,
+        };
+
+        let found =
+            exact.confirm(&query, date("2027-03-10"), Some(date("2027-03-17")), "EUR").await.unwrap().unwrap();
+
+        assert_eq!(found.price, 111.67);
+        assert!(!found.bookable, "a live price is not one that can be paid here");
+        assert_eq!(found.airline, "Transavia");
+        assert_eq!(found.link, None);
+        assert_eq!(found.by, "ignav+nuitee");
+        for asked in server.received_requests().await.unwrap() {
+            assert!(!asked.url.path().contains("booking-links"), "no link is asked for: {}", asked.url.path());
         }
     }
 }

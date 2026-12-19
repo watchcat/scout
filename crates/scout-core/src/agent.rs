@@ -96,7 +96,7 @@ web search, and never compare_prices, whose per-unit arithmetic means \
 nothing for a flight. It sees nothing of this conversation, so write a \
 self-contained brief: route, dates, passengers, cabin, whether the dates \
 are flexible, and any offer id the user is pointing at, together with its \
-source (duffel or ignav) as the findings state it, so the desk knows which \
+source (duffel, ignav or nuitee) as the findings state it, so the desk knows which \
 booking tool it belongs to. A route and a date are all a search needs - \
 passengers default to one adult - so do not question the user for the rest; \
 when the desk reports something missing, ask for that. Its \
@@ -430,6 +430,8 @@ pub struct AgentDeps {
     pub links_enabled: bool,
     /// Second flights provider; see `tools::ignav`.
     pub ignav: Option<crate::tools::ignav::IgnavClient>,
+    /// Third flights provider; see `tools::nuitee`.
+    pub nuitee: Option<crate::tools::nuitee::NuiteeClient>,
     /// What each chat was last shown, so a booking lookup a turn later can
     /// tell a real offer id from an invented one. Shared across requests.
     pub shown: std::sync::Arc<crate::tools::shown::ShownFlights>,
@@ -630,7 +632,7 @@ fn available_tools(d: &AgentDeps, shop_desk: bool) -> Vec<&'static str> {
         .copied()
         .filter(|tool| match *tool {
             "search_bol" => d.bol.is_some(),
-            "ask_flights" => d.duffel.is_some() || d.ignav.is_some(),
+            "ask_flights" => d.flight_providers().any(),
             // Not the install's to say alone: on for admins, the desk is
             // this run's only when the run is one of theirs.
             "ask_shops" => shop_desk,
@@ -761,6 +763,18 @@ pub fn wrap_up_agent(
 /// euros the currency guard then drops every Ignav row, so the provider
 /// contributes nothing at all — measured live before this existed. The
 /// delivery country the user already told us is the right answer.
+impl AgentDeps {
+    /// Every flight provider this install has, as the merged search takes
+    /// them. Any one of them is enough for a flight desk.
+    pub fn flight_providers(&self) -> crate::tools::duffel::Providers<'_> {
+        crate::tools::duffel::Providers {
+            duffel: self.duffel.as_ref(),
+            ignav: self.ignav.as_ref(),
+            nuitee: self.nuitee.as_ref(),
+        }
+    }
+}
+
 pub fn fare_market(facts: &[(String, String)]) -> Option<String> {
     let value = facts
         .iter()
@@ -936,7 +950,7 @@ pub fn build_agent(
     if let Some(sessions) = shop_sessions {
         builder = builder.tool(crate::shops::ask_shops(d, sessions, account_id, facts, observer.clone(), pages.clone()));
     }
-    if d.duffel.is_some() || d.ignav.is_some() {
+    if d.flight_providers().any() {
         builder = builder.tool(crate::flights::ask_flights(d, run, facts, flights, observer, watch_to.clone()));
     }
     builder.default_max_turns(MAX_TURNS).build()

@@ -220,7 +220,7 @@ mod tests {
             store: store.clone(),
             account_id,
             reply_to: ReplyTo::telegram(99),
-            pair: FarePair { range: IgnavRange(ignav.clone()), exact: MergedExact { ignav, duffel: None } },
+            pair: FarePair { range: IgnavRange(ignav.clone()), exact: MergedExact { ignav, duffel: None, nuitee: None } },
             market: Some("NL".to_string()),
             started: std::sync::atomic::AtomicUsize::new(0),
             metrics: counters(),

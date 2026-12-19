@@ -834,6 +834,8 @@ pub struct FinaliseTripTool {
     /// hardcodes its request body to `{"ignav_id": ...}` and never reads
     /// the market, because the id already carries it.
     pub ignav: Option<IgnavClient>,
+    /// The third provider, in the traveller's market as the second is.
+    pub nuitee: Option<crate::tools::nuitee::NuiteeClient>,
     /// Shared with `FlightSearchTool` so one user request draws on one cap,
     /// not two.
     pub budget: Arc<FlightBudget>,
@@ -917,6 +919,14 @@ impl Tool for FinaliseTripTool {
                     return (segment, chosen, Vec::new());
                 }
                 let offers = merged_search(self.providers(), &day).await;
+                if self.nuitee.is_some() {
+                    crate::tools::duffel::note_request(
+                        self.store.clone(),
+                        self.account_id,
+                        crate::store::Store::NUITEE_SEARCH,
+                    )
+                    .await;
+                }
                 let offers = offers.unwrap_or_else(|e| {
                     tracing::warn!(
                         error = %e,
@@ -1124,7 +1134,11 @@ impl Tool for FinaliseTripTool {
 
 impl FinaliseTripTool {
     fn providers(&self) -> crate::tools::duffel::Providers<'_> {
-        crate::tools::duffel::Providers { duffel: self.duffel.as_ref(), ignav: self.ignav.as_ref(), nuitee: None }
+        crate::tools::duffel::Providers {
+            duffel: self.duffel.as_ref(),
+            ignav: self.ignav.as_ref(),
+            nuitee: self.nuitee.as_ref(),
+        }
     }
 
     /// Where a matched offer can actually be bought. Ignav resolves its own
@@ -4017,6 +4031,7 @@ mod tests {
         );
         let tool = FinaliseTripTool {
             store: store.clone(),
+            nuitee: None,
             account_id: 7,
             duffel: Some(duffel),
             ignav: None,
@@ -4100,6 +4115,7 @@ mod tests {
         );
         let out = FinaliseTripTool {
             store: store.clone(),
+            nuitee: None,
             account_id: 7,
             duffel: Some(duffel),
             ignav: None,
@@ -4135,6 +4151,7 @@ mod tests {
         // Duffel-less deployment must not report one as missing either.
         let out = FinaliseTripTool {
             store: store.clone(),
+            nuitee: None,
             account_id: 7,
             duffel: None,
             ignav: None,
@@ -4162,6 +4179,7 @@ mod tests {
         let out = FinaliseTripTool {
             store,
             account_id: 7,
+            nuitee: None,
             duffel: None,
             ignav: None,
             budget: Arc::new(crate::tools::budget::FlightBudget::default()),
@@ -4241,6 +4259,7 @@ mod tests {
         let out = FinaliseTripTool {
             store,
             account_id: 7,
+            nuitee: None,
             duffel: Some(duffel),
             ignav: None,
             budget: Arc::new(crate::tools::budget::FlightBudget::default()),
@@ -4309,6 +4328,7 @@ mod tests {
         let out = FinaliseTripTool {
             store,
             account_id: 7,
+            nuitee: None,
             duffel: Some(duffel),
             ignav: None,
             budget: Arc::new(crate::tools::budget::FlightBudget::default()),
@@ -4357,6 +4377,7 @@ mod tests {
         let err = FinaliseTripTool {
             store,
             account_id: 7,
+            nuitee: None,
             duffel: Some(duffel),
             ignav: None,
             budget: Arc::new(crate::tools::budget::FlightBudget::default()),
@@ -4431,6 +4452,7 @@ mod tests {
         let out = FinaliseTripTool {
             store,
             account_id: 7,
+            nuitee: None,
             duffel: Some(duffel),
             ignav: None,
             budget: Arc::new(crate::tools::budget::FlightBudget::default()),
@@ -4491,6 +4513,7 @@ mod tests {
         );
         let tool = FinaliseTripTool {
             store: store.clone(),
+            nuitee: None,
             account_id: 7,
             duffel: Some(duffel),
             ignav: None,
@@ -4610,6 +4633,7 @@ mod tests {
         let out = FinaliseTripTool {
             store,
             account_id: 7,
+            nuitee: None,
             duffel: Some(duffel),
             ignav: None,
             budget: Arc::new(crate::tools::budget::FlightBudget::default()),
@@ -4771,6 +4795,7 @@ mod tests {
         let out = FinaliseTripTool {
             store,
             account_id: 7,
+            nuitee: None,
             duffel: Some(duffel),
             ignav: None,
             budget: Arc::new(crate::tools::budget::FlightBudget::default()),
@@ -4828,6 +4853,7 @@ mod tests {
         let out = FinaliseTripTool {
             store,
             account_id: 7,
+            nuitee: None,
             duffel: Some(duffel),
             ignav: None,
             budget: Arc::new(crate::tools::budget::FlightBudget::default()),
@@ -4886,6 +4912,7 @@ mod tests {
         let out = FinaliseTripTool {
             store,
             account_id: 7,
+            nuitee: None,
             duffel: Some(duffel),
             // No Ignav configured at all, so nothing could invent a link
             // even by mistake — the same result as an Ignav-less deploy.

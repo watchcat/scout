@@ -598,7 +598,15 @@ struct RawBags {
 /// Unlike Duffel's hosted checkout, these links open the seller's own page
 /// with the flight already selected.
 pub struct BookingLinksTool {
-    pub client: IgnavClient,
+    /// Ignav, for a row it found. `None` on an install with only Nuitee.
+    pub client: Option<IgnavClient>,
+    /// Nuitee, for a row it found: the airline's own page, asked for by
+    /// the flights and times, with the price that page states.
+    pub nuitee: Option<crate::tools::nuitee::NuiteeClient>,
+    /// A Nuitee link draws on an allowance, so each request is recorded
+    /// against whoever asked.
+    pub store: crate::store::Store,
+    pub account_id: i64,
     /// What this conversation was actually shown, which is the only record
     /// of the quoted price by the time a booking is asked for — that
     /// happens a turn later, when the per-request memo is already gone.
@@ -608,7 +616,9 @@ pub struct BookingLinksTool {
 
 #[derive(Debug, serde::Deserialize)]
 pub struct BookingLinksArgs {
-    /// The `offer_id` of an Ignav row already shown to the user.
+    /// The `offer_id` of an Ignav or a Nuitee row already shown to the
+    /// user. The name is Ignav's from when it was the only one; it stays
+    /// because renaming an argument is a change to what the model is told.
     pub ignav_id: String,
 }
 
@@ -620,7 +630,10 @@ impl rig::tool::Tool for BookingLinksTool {
 
     fn description(&self) -> String {
         "Where a flight you already showed can be bought. Pass the offer_id \
-         of a row from search_flights whose source is 'ignav'. Returns the \
+         of a row from search_flights whose source is 'ignav' or 'nuitee'. \
+         A nuitee row has a link only when each leg is one direct flight, \
+         and the link's price is the airline's own, which can be more than \
+         the row said. Returns the \
          airline's own booking page and any resellers, each with their \
          price, opening with the flight already selected — the user does not \
          re-enter anything. Call it only when the user says which flight \
@@ -635,7 +648,7 @@ impl rig::tool::Tool for BookingLinksTool {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "ignav_id": {"type": "string", "description": "offer_id of an ignav row from search_flights"}
+                "ignav_id": {"type": "string", "description": "offer_id of an ignav or nuitee row from search_flights"}
             },
             "required": ["ignav_id"]
         })
@@ -669,18 +682,20 @@ impl rig::tool::Tool for BookingLinksTool {
                 },
             });
         };
-        if quoted.source != Source::Ignav {
+        if quoted.source == Source::Nuitee {
+            return self.nuitee_links(&quoted).await;
+        }
+        let Some(client) = self.client.as_ref().filter(|_| quoted.source == Source::Ignav) else {
             return Err(IgnavError::Decode {
                 detail: format!(
-                    "that row came from {:?}, not Ignav, and only Ignav rows have booking links \
-                     here — tell the user to buy from the airline, or offer a Duffel booking \
-                     link if one is available",
+                    "that row came from {:?}, which has no booking links here — tell the user \
+                     to buy from the airline, or offer a Duffel booking link if one is available",
                     quoted.source
                 ),
             });
-        }
+        };
 
-        let mut found = self.client.booking_links(&args.ignav_id).await.inspect_err(|e| {
+        let mut found = client.booking_links(&args.ignav_id).await.inspect_err(|e| {
             // Otherwise a failed lookup is visible only to the model, and
             // the only way anyone learns of it is a user pasting the reply.
             tracing::warn!(error = %e, ignav_id = %args.ignav_id, "booking link lookup failed");
@@ -701,6 +716,91 @@ impl rig::tool::Tool for BookingLinksTool {
             }
         }
         Ok(found)
+    }
+}
+
+impl BookingLinksTool {
+    /// The airline's own page for a Nuitee row, and what that page asks.
+    ///
+    /// The row's price was Nuitee's, payable only through a checkout Scout
+    /// does not have; the link's is the airline's. They are two prices for
+    /// one flight, so the difference is worked out here and said, never
+    /// left for the model to notice.
+    async fn nuitee_links(&self, quoted: &Flight) -> Result<BookingLinks, IgnavError> {
+        let named = format!(
+            "{} {}",
+            quoted.airline,
+            quoted.legs.iter().flat_map(|leg| leg.flights.iter().cloned()).collect::<Vec<_>>().join(", ")
+        );
+        let Some(nuitee) = self.nuitee.as_ref() else {
+            return Err(IgnavError::Decode {
+                detail: format!("there is no link for {named} here — tell the user to buy it from the airline"),
+            });
+        };
+        let adults = crate::tools::nuitee::NuiteeClient::party_of(&quoted.offer_id);
+        let asked = nuitee.booking_links(quoted, adults).await;
+        // A refusal is made before any request; everything else was one.
+        if !matches!(asked, Err(crate::tools::nuitee::NuiteeError::Refused(_))) {
+            crate::tools::duffel::note_request(self.store.clone(), self.account_id, crate::store::Store::NUITEE_LINKS)
+                .await;
+        }
+        let links = asked.map_err(|e| {
+            tracing::warn!(error = %e, offer_id = %quoted.offer_id, "nuitee booking link lookup failed");
+            IgnavError::Decode {
+                detail: format!(
+                    "no link could be had for {named}: {e}. Tell the user to buy it from the airline, \
+                     and give the airline and flight numbers"
+                ),
+            }
+        })?;
+        if links.is_empty() {
+            return Err(IgnavError::Decode {
+                detail: format!(
+                    "the airline gave no link for {named} — tell the user to buy it from the airline, and \
+                     give the airline and flight numbers"
+                ),
+            });
+        }
+
+        let mut options: Vec<BookingOption> = links
+            .into_iter()
+            .map(|link| BookingOption {
+                provider: link.seller,
+                provider_type: "airline".to_string(),
+                fare_name: link.fare_name,
+                price: Some(link.price),
+                currency: Some(link.currency),
+                url: link.url,
+            })
+            .collect();
+        options.sort_by(|a, b| a.price.unwrap_or(f64::MAX).total_cmp(&b.price.unwrap_or(f64::MAX)));
+        let (now, currency) = (options[0].price, options[0].currency.clone());
+
+        let mut notes = Vec::new();
+        if let (Some(now), Some(currency)) = (now, currency.as_deref()) {
+            if !currency.eq_ignore_ascii_case(&quoted.currency) {
+                notes.push(format!(
+                    "the airline's page states {now:.2} {currency}, and the row said {:.2} {} — two \
+                     currencies, so give the airline's price as it is and do not compare them",
+                    quoted.price, quoted.currency
+                ));
+            } else if (now - quoted.price).abs() >= 0.01 {
+                let (direction, gap) =
+                    if now > quoted.price { ("more", now - quoted.price) } else { ("less", quoted.price - now) };
+                notes.push(format!(
+                    "the airline's own page asks {now:.2} {currency}, which is {gap:.2} {direction} than \
+                     the {:.2} the row said — the row's price was Nuitee's and cannot be paid here, so \
+                     tell the user the airline's price plainly before they open the link, and do not \
+                     repeat the old one",
+                    quoted.price
+                ));
+            }
+        }
+        notes.push(
+            "the link opens the airline's search for these flights and dates; the user picks the flight there"
+                .to_string(),
+        );
+        Ok(BookingLinks { price_now: now, currency, self_transfer: quoted.self_transfer, options, notes })
     }
 }
 
@@ -742,6 +842,118 @@ mod booking_tests {
                 ]
             }]
         })
+    }
+
+    /// The direct Transavia return from Nuitee's sandbox, as a search for
+    /// one adult would have shown it, and a tool that knows only Nuitee.
+    fn a_nuitee_row(server: &MockServer) -> (BookingLinksTool, Flight) {
+        let mut flight = crate::tools::nuitee::parse_rates(
+            include_str!("nuitee_fixtures/return_direct.json"),
+            "EUR",
+        )
+        .unwrap()
+        .remove(0);
+        flight.offer_id.push_str(".1");
+        let shown = std::sync::Arc::new(crate::tools::shown::ShownFlights::default());
+        shown.remember(7, vec![flight.clone()], std::time::Instant::now());
+        let tool = BookingLinksTool {
+            client: Some(client(server)),
+            nuitee: Some(crate::tools::nuitee::NuiteeClient::new(
+                reqwest::Client::new(),
+                "sand_k".to_string(),
+                server.uri(),
+            )),
+            store: crate::store::Store::open(tempfile::tempdir().unwrap().keep().join("t.duckdb")).unwrap(),
+            account_id: 1,
+            shown,
+            conversation_id: 7,
+        };
+        (tool, flight)
+    }
+
+    fn links_logged(tool: &BookingLinksTool) -> i64 {
+        tool.store
+            .requests_of_kind("2000-01-01 00:00:00", crate::store::Store::NUITEE_LINKS, None)
+            .unwrap()
+            .values()
+            .sum()
+    }
+
+    #[tokio::test]
+    async fn a_nuitee_row_asks_nuitee_for_the_airlines_page_and_says_what_it_asks() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/flights/booking-links"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(include_str!("nuitee_fixtures/booking_links.json"), "application/json"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        // Ignav is configured and must not be asked about a row it never found.
+        Mock::given(method("POST"))
+            .and(path("/fares/booking-links"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let (tool, flight) = a_nuitee_row(&server);
+
+        let found = rig::tool::Tool::call(&tool, BookingLinksArgs { ignav_id: flight.offer_id.clone() }).await.unwrap();
+
+        assert_eq!(found.price_now, Some(133.0));
+        assert_eq!(found.options.len(), 1);
+        assert_eq!(found.options[0].provider, "Transavia");
+        assert!(found.options[0].url.starts_with("https://www.transavia.com/"));
+        // The row said 111.67; the page asks 133. Both, and the gap, in Rust.
+        assert!(
+            found.notes.iter().any(|n| n.contains("133.00") && n.contains("111.67") && n.contains("21.33 more")),
+            "{:?}",
+            found.notes
+        );
+        assert_eq!(links_logged(&tool), 1);
+    }
+
+    #[tokio::test]
+    async fn a_nuitee_row_with_a_connection_is_refused_unasked_and_named() {
+        let server = MockServer::start().await;
+        let (tool, _) = a_nuitee_row(&server);
+        let mut flight = crate::tools::nuitee::parse_rates(
+            include_str!("nuitee_fixtures/one_way_connection.json"),
+            "EUR",
+        )
+        .unwrap()
+        .remove(0);
+        flight.offer_id.push_str(".2");
+        tool.shown.remember(7, vec![flight.clone()], std::time::Instant::now());
+
+        let refused = rig::tool::Tool::call(&tool, BookingLinksArgs { ignav_id: flight.offer_id.clone() })
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(refused.contains("ND5698") && refused.contains("direct flights only"), "{refused}");
+        assert!(server.received_requests().await.unwrap().is_empty(), "nothing was asked");
+        assert_eq!(links_logged(&tool), 0, "and nothing was drawn from the allowance");
+    }
+
+    #[tokio::test]
+    async fn a_spent_allowance_of_links_is_said_as_that() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/flights/booking-links"))
+            .respond_with(ResponseTemplate::new(402).set_body_json(json!({"error": {"code": 402}})))
+            .mount(&server)
+            .await;
+        let (tool, flight) = a_nuitee_row(&server);
+
+        let refused = rig::tool::Tool::call(&tool, BookingLinksArgs { ignav_id: flight.offer_id.clone() })
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(refused.contains("allowance") && refused.contains("HV5955"), "{refused}");
     }
 
     #[tokio::test]
@@ -836,7 +1048,14 @@ mod booking_tests {
         };
         shown.remember(7, vec![quoted], std::time::Instant::now());
 
-        let tool = BookingLinksTool { client: client(&server), shown, conversation_id: 7 };
+        let tool = BookingLinksTool {
+            client: Some(client(&server)),
+            nuitee: None,
+            store: crate::store::Store::open(tempfile::tempdir().unwrap().keep().join("t.duckdb")).unwrap(),
+            account_id: 1,
+            shown,
+            conversation_id: 7,
+        };
         let found = rig::tool::Tool::call(
             &tool,
             BookingLinksArgs { ignav_id: "abc123".to_string() },
@@ -880,7 +1099,14 @@ mod booking_tests {
             std::time::Instant::now(),
         );
 
-        let tool = BookingLinksTool { client: client(&server), shown, conversation_id: 7 };
+        let tool = BookingLinksTool {
+            client: Some(client(&server)),
+            nuitee: None,
+            store: crate::store::Store::open(tempfile::tempdir().unwrap().keep().join("t.duckdb")).unwrap(),
+            account_id: 1,
+            shown,
+            conversation_id: 7,
+        };
         let found =
             rig::tool::Tool::call(&tool, BookingLinksArgs { ignav_id: "abc123".to_string() })
                 .await
@@ -976,6 +1202,7 @@ mod live {
         let tool = crate::tools::duffel::FlightSearchTool {
             duffel: None,
             store: crate::store::Store::open(dir.path().join("probe.duckdb")).unwrap(),
+            nuitee: None,
             account_id: 1,
             budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
             shown: std::sync::Arc::new(crate::tools::shown::ShownFlights::default()),

@@ -88,6 +88,18 @@ pub struct Config {
     /// "from $299"), so its rows arrive labelled. 1,000 free requests,
     /// then $0.002 each.
     pub ignav_api_key: Option<String>,
+    /// Nuitee (LiteAPI) flight-search key. A third flights provider, whose
+    /// prices are live in its own system and payable only through its own
+    /// checkout, so its rows arrive labelled `live`. A `sand_` key answers
+    /// with invented flights. Free inside 1,500 searches a booking; Scout
+    /// books nothing, so each is taken as €0.005.
+    pub nuitee_api_key: Option<String>,
+    /// The currency Nuitee is asked in: `NUITEE_CURRENCY`, euros unset.
+    /// Rows in different currencies are never compared, so this should be
+    /// the one Duffel's account answers in.
+    pub nuitee_currency: String,
+    /// `NUITEE_BASE_URL`, for a test to stand a server in.
+    pub nuitee_base_url: String,
     /// The browser pod, which renders the pages a plain request cannot
     /// read: `SCOUT_BROWSER_URL`, like `http://scout-browser:8091`. Unset,
     /// a render starts a Chrome of this process's own, as a local run does.
@@ -273,6 +285,19 @@ impl Config {
             None => 20,
         };
 
+        // A currency that is not three letters would be sent on every
+        // search and refused by every one: said at start instead.
+        let nuitee_currency = match non_empty("NUITEE_CURRENCY") {
+            Some(raw) => {
+                let code = raw.trim().to_ascii_uppercase();
+                if code.len() != 3 || !code.chars().all(|c| c.is_ascii_alphabetic()) {
+                    bail!("NUITEE_CURRENCY must be a three-letter currency code like EUR, got {raw:?}");
+                }
+                code
+            }
+            None => "EUR".to_string(),
+        };
+
         let Models { llm_api_key, llm_base_url, llm_model, side_llm } = Models::from_lookup(&get)?;
 
         let llm = match non_empty("LLM_CONFIG") {
@@ -319,6 +344,10 @@ impl Config {
             duffel_markup_rate,
             duffel_links_enabled,
             ignav_api_key: non_empty("IGNAV_API_KEY"),
+            nuitee_api_key: non_empty("NUITEE_API_KEY"),
+            nuitee_currency,
+            nuitee_base_url: non_empty("NUITEE_BASE_URL")
+                .unwrap_or_else(|| crate::tools::nuitee::NUITEE_API_BASE.to_string()),
             browser_url,
             shop_desk,
             invite_daily_requests,
@@ -693,6 +722,26 @@ mod tests {
         // Blank is the same as unset: fall back to the first allowed id.
         env.insert("SCOUT_ADMIN_USER_IDS", "  ");
         assert_eq!(load(&env).unwrap().admin_user_ids, HashSet::from([111]));
+    }
+
+    #[test]
+    fn nuitee_is_off_until_keyed_and_asks_in_euros_until_told_otherwise() {
+        let cfg = load(&base_env()).unwrap();
+        assert!(cfg.nuitee_api_key.is_none());
+        assert_eq!(cfg.nuitee_currency, "EUR");
+        assert_eq!(cfg.nuitee_base_url, crate::tools::nuitee::NUITEE_API_BASE);
+
+        let mut env = base_env();
+        env.insert("NUITEE_API_KEY", "sand_abc");
+        env.insert("NUITEE_CURRENCY", " usd ");
+        let cfg = load(&env).unwrap();
+        assert_eq!(cfg.nuitee_api_key.as_deref(), Some("sand_abc"));
+        assert_eq!(cfg.nuitee_currency, "USD");
+
+        // A currency every search would be refused for stops the start.
+        env.insert("NUITEE_CURRENCY", "euros");
+        let refused = load(&env).unwrap_err().to_string();
+        assert!(refused.contains("NUITEE_CURRENCY"), "{refused}");
     }
 
     #[test]

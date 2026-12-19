@@ -3066,6 +3066,15 @@ impl Store {
     /// what searching does.
     pub const FARE_WATCH: &'static str = "fare_watch";
 
+    /// `request_log.kind` for one search that reached Nuitee. Beside
+    /// [`FLIGHT_SEARCH`] and not in place of it: that one counts a search
+    /// a person caused, this one a request one provider bills.
+    pub const NUITEE_SEARCH: &'static str = "nuitee_search";
+
+    /// `request_log.kind` for one request for an airline's link through
+    /// Nuitee, which draws on an allowance of its own.
+    pub const NUITEE_LINKS: &'static str = "nuitee_links";
+
     pub fn log_request(&self, account_id: i64, kind: &str) -> Result<()> {
         let conn = self.conn();
         conn.execute(
@@ -4575,6 +4584,12 @@ impl Store {
     /// `flight_searches_all` is.
     pub fn fare_watch_requests_all(&self, cutoff: &str) -> Result<BTreeMap<i64, i64>> {
         self.kind_counts(cutoff, Self::FARE_WATCH, None)
+    }
+
+    /// Requests of any one `kind` per user since `cutoff`: one user's, or
+    /// with `None` everyone's, which is an admin's to see.
+    pub fn requests_of_kind(&self, cutoff: &str, kind: &str, account_id: Option<i64>) -> Result<BTreeMap<i64, i64>> {
+        self.kind_counts(cutoff, kind, account_id)
     }
 
     /// Requests of one `kind` per user, optionally narrowed to a single

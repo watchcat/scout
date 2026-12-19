@@ -84,8 +84,11 @@ yourself: it prices the whole window in one call. Do NOT pass flex_days \
 otherwise - each day in the window is a separate paid search. Nobody can \
 price a whole month; a week either side is the most that can be checked.
 - When flight_booking_links is available, and the brief names an ignav \
-offer_id to book, call it with that offer_id. It re-checks the fare and \
-returns the airline's page and any resellers.
+or a nuitee offer_id to book, call it with that offer_id. It re-checks the \
+fare and returns the airline's page and any resellers. A nuitee row has a \
+link only when every leg is one direct flight.
+- A nuitee row's own price cannot be paid through this desk. The link's \
+price is the airline's, and is the one to give once a link is asked for.
 - When watch_fare is available, and the brief asks to be told when a \
 fare is cheap or comes down, call watch_fare. Pass a target only when \
 the brief gives an amount the user named; never work one out and never \
@@ -175,8 +178,12 @@ fn available_tools(d: &AgentDeps, watching: bool) -> Vec<&'static str> {
         .iter()
         .copied()
         .filter(|tool| match *tool {
-            "flight_booking_links" => d.ignav.is_some(),
-            "watch_fare" => watching && crate::fare_watch_pass::fare_pair(d.ignav.as_ref(), d.duffel.as_ref()).is_some(),
+            "flight_booking_links" => d.ignav.is_some() || d.nuitee.is_some(),
+            "watch_fare" => {
+                watching
+                    && crate::fare_watch_pass::fare_pair(d.ignav.as_ref(), d.duffel.as_ref(), d.nuitee.as_ref())
+                        .is_some()
+            }
             "create_booking_link" => d.duffel.is_some() && d.links_enabled && d.return_url.is_some(),
             _ => false,
         })
@@ -205,6 +212,12 @@ pub fn build_flight_agent(
         Some(market) => c.with_market(&market),
         None => c,
     });
+    // Nuitee is asked in the install's one currency, and in the same
+    // country as Ignav where the traveller has one.
+    let nuitee = d.nuitee.clone().map(|c| match fare_market(facts) {
+        Some(market) => c.with_market(&market),
+        None => c,
+    });
     let model = d.gateway.model(crate::llm::Role::Flight, crate::llm::Ctx::of_run(d.metrics, account_id, observer));
     let mut builder = rig::agent::AgentBuilder::new(model)
         .preamble(&flight_preamble(&available_tools(d, watch_to.is_some())))
@@ -216,12 +229,14 @@ pub fn build_flight_agent(
             shown: d.shown.clone(),
             conversation_id,
             ignav: ignav.clone(),
+            nuitee: nuitee.clone(),
         })
         .tool(FinaliseTripTool {
             store: d.store.clone(),
             account_id,
             duffel: d.duffel.clone(),
             ignav: ignav.clone(),
+            nuitee: nuitee.clone(),
             budget,
         })
         // Trip planning needs no provider, but a trip is a flight plan, so
@@ -250,7 +265,7 @@ pub fn build_flight_agent(
     // is the client above, so a watch is priced in the traveller's market
     // on the day it starts.
     if let (Some(pair), Some(reply_to)) =
-        (crate::fare_watch_pass::fare_pair(ignav.as_ref(), d.duffel.as_ref()), &watch_to)
+        (crate::fare_watch_pass::fare_pair(ignav.as_ref(), d.duffel.as_ref(), nuitee.as_ref()), &watch_to)
     {
         builder = builder.tool(crate::tools::fare_watch::WatchFareTool {
             store: d.store.clone(),
@@ -262,10 +277,13 @@ pub fn build_flight_agent(
             metrics: d.metrics,
         });
     }
-    // Where an Ignav row can actually be bought.
-    if let Some(ignav) = &d.ignav {
+    // Where an Ignav or a Nuitee row can actually be bought.
+    if d.ignav.is_some() || nuitee.is_some() {
         builder = builder.tool(crate::tools::ignav::BookingLinksTool {
-            client: ignav.clone(),
+            client: d.ignav.clone(),
+            nuitee: nuitee.clone(),
+            store: d.store.clone(),
+            account_id,
             shown: d.shown.clone(),
             conversation_id,
         });
@@ -426,9 +444,11 @@ a group is empty, leave the heading out, and when one option is both \
 cheapest and quickest say so. Best balance is the option closest to being \
 both the cheapest and the quickest, worked out in Rust; do not recompute \
 it or argue with it. Every option carries price_status: 'bookable' \
-is a live offer, quote it as a price; 'approximate' and 'unconfirmed' are \
+is an offer that can be paid now, quote it as a price; 'live' is a real \
+price in another system that cannot be paid from here, and the airline's \
+own page may ask more; 'approximate' and 'unconfirmed' are \
 fares seen elsewhere that still have to be checked on the seller's page - \
-quote those as 'from EUR 180', say where they came from, and NEVER present \
+quote all three of those as 'from EUR 180', say where they came from, and NEVER present \
 one as a plain price or as 'the cheapest' without saying it is not bookable. \
 When self_transfer is true the trip is two separate tickets: the traveller \
 re-checks their bags and carries the risk if the first flight is late, so \

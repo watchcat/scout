@@ -94,6 +94,33 @@ pub fn fare_watch_section(requests: &BTreeMap<i64, i64>, caller: i64, names: &BT
     billed_section("Fare-watch requests", requests, caller, names)
 }
 
+/// What a search at Nuitee is taken to cost, in euros: its price beyond
+/// 1,500 searches a booking, and Scout books nothing.
+const NUITEE_SEARCH_EUR: f64 = 0.005;
+
+/// The requests that reached Nuitee: searches, with what they are taken to
+/// cost, and requests for an airline's link, whose price Nuitee does not
+/// state. Left out when there are none. A sandbox key is said here, since
+/// every flight it returned was invented.
+pub fn nuitee_section(
+    searches: &BTreeMap<i64, i64>,
+    links: &BTreeMap<i64, i64>,
+    sandbox: bool,
+    caller: i64,
+    names: &BTreeMap<i64, String>,
+) -> String {
+    let mut out = billed_section("Nuitee searches", searches, caller, names);
+    let total: i64 = searches.values().filter(|c| **c > 0).sum();
+    if total > 0 {
+        out.push_str(&format!("at €{NUITEE_SEARCH_EUR:.3} each: €{:.2}\n", total as f64 * NUITEE_SEARCH_EUR));
+    }
+    out.push_str(&billed_section("Nuitee link requests", links, caller, names));
+    if sandbox && !out.is_empty() {
+        out.push_str("Nuitee is on a sandbox key: the flights it returned are invented.\n");
+    }
+    out
+}
+
 /// One count per user under a heading with their total.
 fn billed_section(
     heading: &str,
@@ -265,6 +292,20 @@ mod flight_tests {
         let alice = out.find("Alice (you)").expect("caller labelled");
         let bob = out.find("Bob").expect("other user listed");
         assert!(alice < bob, "busiest user should come first, got:\n{out}");
+    }
+
+    #[test]
+    fn nuitee_requests_are_counted_priced_and_a_sandbox_is_said() {
+        let names = BTreeMap::new();
+        let none = BTreeMap::new();
+        assert_eq!(nuitee_section(&none, &none, true, 7, &names), "", "nothing asked, nothing said");
+        let said = nuitee_section(&BTreeMap::from([(7, 40)]), &BTreeMap::from([(7, 3)]), false, 7, &names);
+        assert!(said.contains("Nuitee searches: 40"), "{said}");
+        assert!(said.contains("at €0.005 each: €0.20"), "{said}");
+        assert!(said.contains("Nuitee link requests: 3"), "{said}");
+        assert!(!said.contains("sandbox"), "{said}");
+        let said = nuitee_section(&BTreeMap::from([(7, 1)]), &none, true, 7, &names);
+        assert!(said.contains("the flights it returned are invented"), "{said}");
     }
 
     #[test]
@@ -526,6 +567,11 @@ pub async fn report(core: &crate::core::Core, telegram_id: i64, arg: &str) -> St
     let data = crate::core::blocking(move || {
         // The caller's own unless they are an admin, as every figure here.
         let watched = if admin { store.fare_watch_requests_all(&cutoff)? } else { store.fare_watch_requests_for(&cutoff, account_id)? };
+        let whose = if admin { None } else { Some(account_id) };
+        let nuitee = (
+            store.requests_of_kind(&cutoff, crate::store::Store::NUITEE_SEARCH, whose)?,
+            store.requests_of_kind(&cutoff, crate::store::Store::NUITEE_LINKS, whose)?,
+        );
         let (rows, flights, tokens) = if admin {
             (store.usage_stats_all(&cutoff)?, store.flight_searches_all(&cutoff)?, store.model_tokens_all(&cutoff)?)
         } else {
@@ -535,14 +581,15 @@ pub async fn report(core: &crate::core::Core, telegram_id: i64, arg: &str) -> St
                 store.model_tokens_for(&cutoff, account_id)?,
             )
         };
-        Ok((rows, store.display_names()?, flights, tokens, watched))
+        Ok((rows, store.display_names()?, flights, tokens, watched, nuitee))
     })
     .await;
 
     match data {
-        Ok((rows, names, flights, tokens, watched)) => {
+        Ok((rows, names, flights, tokens, watched, nuitee)) => {
             let mut out = format_stats_with_tokens(&rows, days, today, account_id, &names, &flights, &tokens);
             out.push_str(&fare_watch_section(&watched, account_id, &names));
+            out.push_str(&nuitee_section(&nuitee.0, &nuitee.1, core.nuitee_is_sandbox(), account_id, &names));
             if admin {
                 out.push_str(&backup_line(core));
             }

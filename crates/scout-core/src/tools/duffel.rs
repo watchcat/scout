@@ -34,6 +34,9 @@ pub struct FlightSearchTool {
     /// than bookable, so they arrive labelled and the ranking warns when
     /// one of them undercuts a price somebody could actually pay.
     pub ignav: Option<crate::tools::ignav::IgnavClient>,
+    /// Third provider, when configured. Its prices are live in its own
+    /// system and not ones Scout can sell, so they arrive labelled too.
+    pub nuitee: Option<crate::tools::nuitee::NuiteeClient>,
     /// What this conversation was last shown, so a booking lookup in a
     /// later message can tell a real offer id from an invented one.
     pub shown: std::sync::Arc<crate::tools::shown::ShownFlights>,
@@ -48,9 +51,10 @@ impl rig::tool::Tool for FlightSearchTool {
 
     fn description(&self) -> String {
         "Search live flight prices and schedules for a route and date. \
-         Returns real, bookable offers from the airlines themselves — prices, \
-         times, stops, flight numbers and included baggage — ranked cheapest \
-         first in Rust. Use this for any 'flights to X', 'how much to fly to \
+         Returns real offers — prices, times, stops, flight numbers and \
+         included baggage — ranked cheapest first in Rust, each row labelled \
+         by its source and by whether its price is bookable, live, \
+         approximate or unconfirmed. Use this for any 'flights to X', 'how much to fly to \
          X', or 'cheapest flight' question instead of searching the web: \
          fares change hourly and a search result page cannot be trusted for \
          one. Give airports as 3-letter IATA codes and dates as YYYY-MM-DD. \
@@ -238,7 +242,7 @@ impl FlightSearchTool {
     }
 
     fn providers(&self) -> Providers<'_> {
-        Providers { duffel: self.duffel.as_ref(), ignav: self.ignav.as_ref(), nuitee: None }
+        Providers { duffel: self.duffel.as_ref(), ignav: self.ignav.as_ref(), nuitee: self.nuitee.as_ref() }
     }
 
     /// One day of the window: from this request's memo if it is there,
@@ -259,6 +263,9 @@ impl FlightSearchTool {
 
         let found = merged_search_noting(self.providers(), &day).await;
         self.note_search().await;
+        if self.nuitee.is_some() {
+            note_request(self.store.clone(), self.account_id, crate::store::Store::NUITEE_SEARCH).await;
+        }
         let (flights, one_failed) = match found {
             Ok(found) => found,
             Err(e) => return (day, Err(e)),
@@ -356,8 +363,13 @@ impl FlightSearchTool {
 /// the search has already been paid for, and losing the answer as well
 /// would make a bookkeeping problem into a user-facing one.
 async fn note_search(store: crate::store::Store, account_id: i64) {
+    note_request(store, account_id, crate::store::Store::FLIGHT_SEARCH).await;
+}
+
+/// Records one request of a kind `/stat` counts, with the same forgiveness.
+pub(crate) async fn note_request(store: crate::store::Store, account_id: i64, kind: &'static str) {
     let logged = tokio::task::spawn_blocking(move || {
-        store.log_request(account_id, crate::store::Store::FLIGHT_SEARCH)
+        store.log_request(account_id, kind)
     })
     .await;
     if let Err(e) = logged.map_err(anyhow::Error::from).and_then(|r| r) {
@@ -409,9 +421,14 @@ pub(crate) async fn merged_search_noting(
     let mut flights = Vec::new();
     let mut failure = None;
     for (name, result) in [("duffel", from_duffel), ("ignav", from_ignav), ("nuitee", from_nuitee)] {
+        let metrics = crate::metrics::global();
         match result {
-            Some(Ok(found)) => flights.extend(found),
+            Some(Ok(found)) => {
+                metrics.flight_provider_answer(name, if found.is_empty() { "empty" } else { "flights" });
+                flights.extend(found)
+            }
             Some(Err(e)) => {
+                metrics.flight_provider_answer(name, "failed");
                 tracing::warn!(error = %e, provider = name, "flight provider failed");
                 failure = Some(DuffelError::Provider(format!("{name}: {e}")));
             }
@@ -3164,6 +3181,7 @@ mod client_tests {
                 duffel: Some(client(server)),
                 store,
                 account_id: 7,
+                nuitee: None,
                 budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
                 ignav: None,
                 shown: std::sync::Arc::new(crate::tools::shown::ShownFlights::default()),
@@ -3238,6 +3256,7 @@ mod client_tests {
         let tool = FlightSearchTool {
             duffel: None,
             store: crate::store::Store::open(dir.path().join("t.duckdb")).unwrap(),
+            nuitee: None,
             account_id: 7,
             budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
             shown: std::sync::Arc::new(crate::tools::shown::ShownFlights::default()),
@@ -3457,6 +3476,125 @@ mod client_tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"itineraries": []})))
             .mount(server)
             .await;
+    }
+
+    fn nuitee_at(server: &MockServer) -> crate::tools::nuitee::NuiteeClient {
+        crate::tools::nuitee::NuiteeClient::new(reqwest::Client::new(), "sand_k".to_string(), server.uri())
+    }
+
+    /// Nuitee answers every search with `body`, at `status`.
+    async fn nuitee_answers(server: &MockServer, status: u16, body: &str) {
+        Mock::given(method("POST"))
+            .and(path("/flights/rates"))
+            .respond_with(ResponseTemplate::new(status).set_body_raw(body.to_string(), "application/json"))
+            .mount(server)
+            .await;
+    }
+
+    const NUITEE_ONE_WAY: &str = include_str!("nuitee_fixtures/one_way_connection.json");
+    const NUITEE_EMPTY: &str = include_str!("nuitee_fixtures/empty.json");
+
+    fn to_hong_kong() -> FlightQuery {
+        FlightQuery {
+            origin: "AMS".to_string(),
+            destination: "HKG".to_string(),
+            departure_date: in_days(10),
+            return_date: None,
+            adults: Some(2),
+            cabin_class: None,
+            max_connections: None,
+            flex_days: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn three_providers_are_asked_at_once_and_each_row_says_whose_it_is() {
+        let server = MockServer::start().await;
+        duffel_sells(&server, in_days(10), "off_d", "900.00").await;
+        nothing_else_flies(&server).await;
+        nuitee_answers(&server, 200, NUITEE_ONE_WAY).await;
+        let (tool, _dir) = tool_with_both(&server);
+        let nuitee = nuitee_at(&server);
+        let providers = Providers { duffel: tool.duffel.as_ref(), ignav: tool.ignav.as_ref(), nuitee: Some(&nuitee) };
+        assert_eq!(providers.names(), "duffel+ignav+nuitee");
+
+        let (flights, one_failed) = merged_search_noting(providers, &to_hong_kong()).await.unwrap();
+        assert!(!one_failed, "Ignav found nothing, which is an answer");
+        let by: Vec<(Source, PriceStatus)> = flights.iter().map(|f| (f.source, f.price_status)).collect();
+        assert_eq!(by, vec![(Source::Duffel, PriceStatus::Bookable), (Source::Nuitee, PriceStatus::Live)]);
+        // The party of two travels in the row's id, for the link asked later.
+        assert_eq!(crate::tools::nuitee::NuiteeClient::party_of(&flights[1].offer_id), 2);
+    }
+
+    #[tokio::test]
+    async fn nuitee_failing_alone_loses_nothing_of_the_others_and_is_noted() {
+        let server = MockServer::start().await;
+        duffel_sells(&server, in_days(10), "off_d", "900.00").await;
+        nothing_else_flies(&server).await;
+        nuitee_answers(&server, 401, include_str!("nuitee_fixtures/error_401.json")).await;
+        let (tool, _dir) = tool_with_both(&server);
+        let nuitee = nuitee_at(&server);
+        let providers = Providers { duffel: tool.duffel.as_ref(), ignav: tool.ignav.as_ref(), nuitee: Some(&nuitee) };
+
+        let (flights, one_failed) = merged_search_noting(providers, &to_hong_kong()).await.unwrap();
+        assert_eq!(flights.len(), 1);
+        assert!(one_failed, "the day was not every provider's view of it");
+    }
+
+    #[tokio::test]
+    async fn an_empty_answer_from_nuitee_is_no_flights_and_raises_nothing() {
+        // Its own upstream failures look exactly like this, and cannot be
+        // told from a day nothing flies: the limit is written down, and
+        // the search is not called half-done on the strength of a guess.
+        let server = MockServer::start().await;
+        duffel_sells(&server, in_days(10), "off_d", "900.00").await;
+        nothing_else_flies(&server).await;
+        nuitee_answers(&server, 200, NUITEE_EMPTY).await;
+        let (tool, _dir) = tool_with_both(&server);
+        let nuitee = nuitee_at(&server);
+        let providers = Providers { duffel: tool.duffel.as_ref(), ignav: tool.ignav.as_ref(), nuitee: Some(&nuitee) };
+
+        let (flights, one_failed) = merged_search_noting(providers, &to_hong_kong()).await.unwrap();
+        assert_eq!(flights.len(), 1);
+        assert!(!one_failed);
+
+        // Alone, and empty, it is a search that found nothing.
+        let alone = Providers { nuitee: Some(&nuitee), ..Providers::default() };
+        assert_eq!(merged_search_noting(alone, &to_hong_kong()).await.unwrap(), (Vec::new(), false));
+    }
+
+    #[tokio::test]
+    async fn nuitee_alone_and_failing_is_a_failed_search() {
+        let server = MockServer::start().await;
+        nuitee_answers(&server, 401, include_str!("nuitee_fixtures/error_401.json")).await;
+        let nuitee = nuitee_at(&server);
+        let alone = Providers { nuitee: Some(&nuitee), ..Providers::default() };
+        let failed = merged_search_noting(alone, &to_hong_kong()).await.unwrap_err().to_string();
+        assert!(failed.contains("nuitee") && failed.contains("401"), "{failed}");
+        assert!(!failed.contains("sand_k"), "the key is nobody's to read: {failed}");
+    }
+
+    #[tokio::test]
+    async fn a_search_that_reached_nuitee_is_recorded_once_and_a_repeat_from_memory_not_at_all() {
+        let server = MockServer::start().await;
+        nothing_else_flies(&server).await;
+        nuitee_answers(&server, 200, NUITEE_ONE_WAY).await;
+        let (mut tool, _dir) = tool(&server);
+        tool.nuitee = Some(nuitee_at(&server));
+        let asked = |tool: &FlightSearchTool| {
+            tool.store
+                .requests_of_kind("2000-01-01 00:00:00", crate::store::Store::NUITEE_SEARCH, None)
+                .unwrap()
+                .get(&7)
+                .copied()
+                .unwrap_or(0)
+        };
+
+        let out = rig::tool::Tool::call(&tool, to_hong_kong()).await.unwrap();
+        assert!(serde_json::to_string(&out).unwrap().contains("\"price_status\":\"live\""));
+        assert_eq!(asked(&tool), 1);
+        rig::tool::Tool::call(&tool, to_hong_kong()).await.unwrap();
+        assert_eq!(asked(&tool), 1, "the repeat came from this request's memo");
     }
 
     async fn calendars_asked(server: &MockServer) -> usize {
@@ -4056,6 +4194,7 @@ mod links_tests {
         let tool = FlightSearchTool {
             duffel: Some(client(&server, 0.03)),
             store: crate::store::Store::open(dir.path().join("t.duckdb")).unwrap(),
+            nuitee: None,
             account_id: 1,
             budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
             ignav: None,
@@ -4073,6 +4212,7 @@ mod links_tests {
         let plain = FlightSearchTool {
             duffel: Some(client(&server, 0.0)),
             store: crate::store::Store::open(dir.path().join("u.duckdb")).unwrap(),
+            nuitee: None,
             account_id: 1,
             budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
             ignav: None,
@@ -4164,6 +4304,7 @@ mod live {
             let tool = FlightSearchTool {
                 duffel: Some(client.clone()),
                 store: crate::store::Store::open(dir.path().join("probe.duckdb")).unwrap(),
+                nuitee: None,
                 account_id: 1,
                 budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
                 ignav: None,

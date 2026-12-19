@@ -1,0 +1,305 @@
+{
+ "data": [
+  {
+   "journeys": [
+    {
+     "cheapestOffer": {
+      "offerId": "AwJ2MQAAAABrKEjZwQb5ozokVx3XZYwT50MwjEHh",
+      "searchId": "01a290362e5b72209cd61e91358c11fb",
+      "expiration": "2026-12-19T21:40:01.083Z",
+      "pricing": {
+       "display": {
+        "total": 111.67,
+        "currency": "EUR",
+        "base": 18.41,
+        "fees": 0.95,
+        "taxes": 92.31,
+        "perPassenger": {
+         "adult": {
+          "base": 18.41,
+          "currency": "EUR",
+          "fees": 0.95,
+          "taxes": 92.31,
+          "total": 111.67
+         },
+         "child": {
+          "base": 18.41,
+          "currency": "EUR",
+          "fees": 0,
+          "taxes": 92.31,
+          "total": 110.72
+         },
+         "infant": {
+          "base": 52.04,
+          "currency": "EUR",
+          "fees": 0,
+          "taxes": 0,
+          "total": 52.04
+         }
+        }
+       },
+       "converted": true
+      },
+      "baggage": {
+       "hasCarryOnBag": false,
+       "hasCheckedBag": false,
+       "included": [
+        {
+         "bagType": "personal",
+         "description": "Personal item",
+         "passengerType": "ADT",
+         "pieces": 1,
+         "pricing": {
+          "display": {
+           "amount": 0,
+           "currency": "EUR"
+          },
+          "converted": true
+         },
+         "size": "40*30*20cm",
+         "weightKg": null
+        }
+       ]
+      },
+      "fare": {
+       "family": "Basic",
+       "mixedCabin": false,
+       "mixedFareFamily": false,
+       "seatsRemaining": 4
+      },
+      "segmentFares": [
+       {
+        "bookingCode": "",
+        "cabin": "Economy",
+        "fareBasisCode": "",
+        "fareFamily": "Basic",
+        "seatsRemaining": 9,
+        "segmentKey": "3d9b583e"
+       },
+       {
+        "bookingCode": "",
+        "cabin": "Economy",
+        "fareBasisCode": "",
+        "fareFamily": "Basic",
+        "seatsRemaining": 4,
+        "segmentKey": "4fc0ca7e"
+       }
+      ],
+      "terms": {
+       "changeable": true,
+       "refundable": false,
+       "summary": [
+        {
+         "level": "danger",
+         "message": "Non-refundable"
+        },
+        {
+         "level": "warning",
+         "message": "Changes allowed with penalty"
+        },
+        {
+         "level": "warning",
+         "message": "Change fee: from 25.56 EUR"
+        }
+       ],
+       "hasChangeFee": true
+      },
+      "loyaltyProgramsSupported": false
+     },
+     "offers": [
+      {
+       "offerId": "AwJ2MQAAAABrKEjZzpbrWLsrZFA4gVuUF6wEWNeD",
+       "searchId": "01a290362e5b72209cd61e91358c11fb",
+       "expiration": "2026-12-19T21:40:01.083Z",
+       "pricing": {
+        "display": {
+         "total": 111.67,
+         "currency": "EUR",
+         "base": 18.41,
+         "fees": 0.95,
+         "taxes": 92.31,
+         "perPassenger": {
+          "adult": {
+           "base": 18.41,
+           "currency": "EUR",
+           "fees": 0.95,
+           "taxes": 92.31,
+           "total": 111.67
+          },
+          "child": {
+           "base": 18.41,
+           "currency": "EUR",
+           "fees": 0,
+           "taxes": 92.31,
+           "total": 110.72
+          },
+          "infant": {
+           "base": 52.04,
+           "currency": "EUR",
+           "fees": 0,
+           "taxes": 0,
+           "total": 52.04
+          }
+         }
+        },
+        "converted": true
+       },
+       "baggage": {
+        "hasCarryOnBag": false,
+        "hasCheckedBag": false,
+        "included": [
+         {
+          "bagType": "personal",
+          "description": "Personal item",
+          "passengerType": "ADT",
+          "pieces": 1,
+          "pricing": {
+           "display": {
+            "amount": 0,
+            "currency": "EUR"
+           },
+           "converted": true
+          },
+          "size": "40*30*20cm",
+          "weightKg": null
+         }
+        ]
+       },
+       "fare": {
+        "family": "Basic",
+        "mixedCabin": false,
+        "mixedFareFamily": false,
+        "seatsRemaining": 4
+       },
+       "segmentFares": [
+        {
+         "bookingCode": "",
+         "cabin": "Economy",
+         "fareBasisCode": "",
+         "fareFamily": "Basic",
+         "seatsRemaining": 9,
+         "segmentKey": "3d9b583e"
+        },
+        {
+         "bookingCode": "",
+         "cabin": "Economy",
+         "fareBasisCode": "",
+         "fareFamily": "Basic",
+         "seatsRemaining": 4,
+         "segmentKey": "4fc0ca7e"
+        }
+       ],
+       "terms": {
+        "changeable": true,
+        "refundable": false,
+        "summary": [
+         {
+          "level": "danger",
+          "message": "Non-refundable"
+         },
+         {
+          "level": "warning",
+          "message": "Changes allowed with penalty"
+         },
+         {
+          "level": "warning",
+          "message": "Change fee: from 25.56 EUR"
+         }
+        ],
+        "hasChangeFee": true
+       },
+       "loyaltyProgramsSupported": false
+      }
+     ],
+     "isCheapest": true,
+     "journeyKey": "5735fc2ce51b670b",
+     "legDurations": [
+      {
+       "dayChange": 0,
+       "direction": "OUTBOUND",
+       "duration": {
+        "iso8601": "PT3H",
+        "minutes": 180
+       },
+       "overnightFlight": false
+      },
+      {
+       "dayChange": 0,
+       "direction": "INBOUND",
+       "duration": {
+        "iso8601": "PT3H5M",
+        "minutes": 185
+       },
+       "overnightFlight": false
+      }
+     ],
+     "parameters": {
+      "adults": 0,
+      "children": 0,
+      "infants": 0
+     },
+     "segments": [
+      {
+       "arrivalTime": "2027-03-10T18:50:00",
+       "carrier": {
+        "marketingCode": "HV",
+        "marketingName": "Transavia",
+        "operatingCode": "HV",
+        "operatingName": "Transavia"
+       },
+       "departureTime": "2027-03-10T16:50:00",
+       "originCode": "AMS",
+       "destinationCode": "LIS",
+       "direction": "OUTBOUND",
+       "duration": {
+        "iso8601": "PT3H",
+        "minutes": 180
+       },
+       "flight": {
+        "marketingNumber": "5955",
+        "operatingNumber": "5955"
+       },
+       "segmentKey": "3d9b583e",
+       "originName": "Amsterdam Airport Schiphol",
+       "destinationName": "Lisbon Humberto Delgado Airport",
+       "stopCount": 0
+      },
+      {
+       "arrivalTime": "2027-03-17T23:45:00",
+       "carrier": {
+        "marketingCode": "HV",
+        "marketingName": "Transavia",
+        "operatingCode": "HV",
+        "operatingName": "Transavia"
+       },
+       "departureTime": "2027-03-17T19:40:00",
+       "originCode": "LIS",
+       "destinationCode": "AMS",
+       "direction": "INBOUND",
+       "duration": {
+        "iso8601": "PT3H5M",
+        "minutes": 185
+       },
+       "flight": {
+        "marketingNumber": "5956",
+        "operatingNumber": "5956"
+       },
+       "segmentKey": "4fc0ca7e",
+       "originName": "Lisbon Humberto Delgado Airport",
+       "destinationName": "Amsterdam Airport Schiphol",
+       "stopCount": 0
+      }
+     ],
+     "timestamp": "2026-12-19T21:30:01.083Z",
+     "totalDuration": {
+      "iso8601": "PT6H5M",
+      "minutes": 365
+     }
+    }
+   ],
+   "sortMetadata": null,
+   "searchId": "01a290362e5b72209cd61e91358c11fb",
+   "sessionId": "session_fixture"
+  }
+ ]
+}

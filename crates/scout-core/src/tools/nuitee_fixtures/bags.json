@@ -1,0 +1,1047 @@
+{
+ "data": [
+  {
+   "journeys": [
+    {
+     "cheapestOffer": {
+      "offerId": "AwJ2MQAAAABrKEjZovNN9qln3DbumzafcMKFLU9_",
+      "searchId": "01a290362e5b72209cd61e91358c11fb",
+      "expiration": "2026-12-19T21:40:00.569Z",
+      "pricing": {
+       "display": {
+        "total": 427.41,
+        "currency": "EUR",
+        "base": 402.11,
+        "fees": 0,
+        "taxes": 25.3,
+        "perPassenger": {
+         "adult": {
+          "base": 402.11,
+          "currency": "EUR",
+          "fees": 0,
+          "taxes": 25.3,
+          "total": 427.41
+         },
+         "child": {
+          "base": 0,
+          "currency": "EUR",
+          "fees": 0,
+          "taxes": 0,
+          "total": 0
+         },
+         "infant": {
+          "base": 0,
+          "currency": "EUR",
+          "fees": 0,
+          "taxes": 0,
+          "total": 0
+         }
+        }
+       },
+       "converted": true
+      },
+      "baggage": {
+       "hasCarryOnBag": false,
+       "hasCheckedBag": false
+      },
+      "fare": {
+       "family": "",
+       "mixedCabin": false,
+       "mixedFareFamily": false,
+       "seatsRemaining": 5
+      },
+      "segmentFares": [
+       {
+        "bookingCode": "",
+        "cabin": "Economy",
+        "fareBasisCode": "",
+        "fareFamily": "",
+        "seatsRemaining": 5,
+        "segmentKey": "329f30b1"
+       },
+       {
+        "bookingCode": "",
+        "cabin": "Economy",
+        "fareBasisCode": "",
+        "fareFamily": "",
+        "seatsRemaining": 5,
+        "segmentKey": "d2e849cc"
+       }
+      ],
+      "terms": {
+       "changeable": true,
+       "refundable": false,
+       "summary": [
+        {
+         "level": "danger",
+         "message": "Non-refundable"
+        },
+        {
+         "level": "warning",
+         "message": "Changes allowed with penalty"
+        },
+        {
+         "level": "warning",
+         "message": "Change fee (before departure): 33.52 GBP"
+        },
+        {
+         "level": "info",
+         "message": "Changes allowed after departure"
+        },
+        {
+         "level": "info",
+         "message": "Non-refundable after departure"
+        }
+       ],
+       "changeFee": {
+        "pricing": {
+         "display": {
+          "amount": 40.77,
+          "currency": "EUR"
+         },
+         "converted": true
+        },
+        "applicability": "beforeDeparture",
+        "label": "Change fee (before departure)"
+       },
+       "hasChangeFee": true
+      }
+     },
+     "offers": [
+      {
+       "offerId": "AwJ2MQAAAABrKEjZIM9fKo4tKo6uDCBRSwQt4C7q",
+       "searchId": "01a290362e5b72209cd61e91358c11fb",
+       "expiration": "2026-12-19T21:40:00.569Z",
+       "pricing": {
+        "display": {
+         "total": 427.41,
+         "currency": "EUR",
+         "base": 402.11,
+         "fees": 0,
+         "taxes": 25.3,
+         "perPassenger": {
+          "adult": {
+           "base": 402.11,
+           "currency": "EUR",
+           "fees": 0,
+           "taxes": 25.3,
+           "total": 427.41
+          },
+          "child": {
+           "base": 0,
+           "currency": "EUR",
+           "fees": 0,
+           "taxes": 0,
+           "total": 0
+          },
+          "infant": {
+           "base": 0,
+           "currency": "EUR",
+           "fees": 0,
+           "taxes": 0,
+           "total": 0
+          }
+         }
+        },
+        "converted": true
+       },
+       "baggage": {
+        "hasCarryOnBag": false,
+        "hasCheckedBag": false
+       },
+       "fare": {
+        "family": "",
+        "mixedCabin": false,
+        "mixedFareFamily": false,
+        "seatsRemaining": 5
+       },
+       "segmentFares": [
+        {
+         "bookingCode": "",
+         "cabin": "Economy",
+         "fareBasisCode": "",
+         "fareFamily": "",
+         "seatsRemaining": 5,
+         "segmentKey": "329f30b1"
+        },
+        {
+         "bookingCode": "",
+         "cabin": "Economy",
+         "fareBasisCode": "",
+         "fareFamily": "",
+         "seatsRemaining": 5,
+         "segmentKey": "d2e849cc"
+        }
+       ],
+       "terms": {
+        "changeable": true,
+        "refundable": false,
+        "summary": [
+         {
+          "level": "danger",
+          "message": "Non-refundable"
+         },
+         {
+          "level": "warning",
+          "message": "Changes allowed with penalty"
+         },
+         {
+          "level": "warning",
+          "message": "Change fee (before departure): 33.52 GBP"
+         },
+         {
+          "level": "info",
+          "message": "Changes allowed after departure"
+         },
+         {
+          "level": "info",
+          "message": "Non-refundable after departure"
+         }
+        ],
+        "changeFee": {
+         "pricing": {
+          "display": {
+           "amount": 40.77,
+           "currency": "EUR"
+          },
+          "converted": true
+         },
+         "applicability": "beforeDeparture",
+         "label": "Change fee (before departure)"
+        },
+        "hasChangeFee": true
+       }
+      }
+     ],
+     "isCheapest": false,
+     "journeyKey": "13bee67fc82d537d",
+     "legDurations": [
+      {
+       "dayChange": 0,
+       "direction": "OUTBOUND",
+       "duration": {
+        "iso8601": "PT1H",
+        "minutes": 60
+       },
+       "overnightFlight": false
+      },
+      {
+       "dayChange": 1,
+       "direction": "INBOUND",
+       "duration": {
+        "iso8601": "PT22H32M",
+        "minutes": 1352
+       },
+       "overnightFlight": true
+      }
+     ],
+     "parameters": {
+      "adults": 0,
+      "children": 0,
+      "infants": 0
+     },
+     "segments": [
+      {
+       "arrivalTime": "2027-03-10T14:28:00",
+       "carrier": {
+        "marketingCode": "SK",
+        "marketingName": "SAS",
+        "operatingCode": "SK",
+        "operatingName": "SAS"
+       },
+       "departureTime": "2027-03-10T14:28:00",
+       "originCode": "AMS",
+       "destinationCode": "LIS",
+       "direction": "OUTBOUND",
+       "duration": {
+        "iso8601": "PT1H",
+        "minutes": 60
+       },
+       "flight": {
+        "marketingNumber": "909",
+        "operatingNumber": "909"
+       },
+       "segmentKey": "329f30b1",
+       "originName": "Amsterdam Airport Schiphol",
+       "destinationName": "Lisbon Humberto Delgado Airport",
+       "stopCount": 0
+      },
+      {
+       "arrivalTime": "2027-03-18T19:52:00",
+       "carrier": {
+        "marketingCode": "AF",
+        "marketingName": "Air France",
+        "operatingCode": "SK",
+        "operatingName": "SAS"
+       },
+       "departureTime": "2027-03-17T20:20:00",
+       "originCode": "LIS",
+       "destinationCode": "AMS",
+       "direction": "INBOUND",
+       "duration": {
+        "iso8601": "PT22H32M",
+        "minutes": 1352
+       },
+       "flight": {
+        "marketingNumber": "809",
+        "operatingNumber": "809"
+       },
+       "segmentKey": "d2e849cc",
+       "originName": "Lisbon Humberto Delgado Airport",
+       "destinationName": "Amsterdam Airport Schiphol",
+       "stopCount": 0
+      }
+     ],
+     "timestamp": "2026-12-19T21:30:00.569Z",
+     "totalDuration": {
+      "iso8601": "PT23H32M",
+      "minutes": 1412
+     }
+    },
+    {
+     "cheapestOffer": {
+      "offerId": "AwJ2MQAAAABrKEjZ8yNtoW7-cIncoiBSILYavm7R",
+      "searchId": "01a290362e5b72209cd61e91358c11fb",
+      "expiration": "2026-12-19T21:40:01.540Z",
+      "pricing": {
+       "display": {
+        "total": 403.21,
+        "currency": "EUR",
+        "base": 184,
+        "fees": 0,
+        "taxes": 219.21,
+        "perPassenger": {
+         "adult": {
+          "base": 184,
+          "currency": "EUR",
+          "fees": 0,
+          "taxes": 219.21,
+          "total": 403.21
+         },
+         "child": {
+          "base": 0,
+          "currency": "EUR",
+          "fees": 0,
+          "taxes": 0,
+          "total": 0
+         },
+         "infant": {
+          "base": 0,
+          "currency": "EUR",
+          "fees": 0,
+          "taxes": 0,
+          "total": 0
+         }
+        }
+       },
+       "converted": false
+      },
+      "baggage": {
+       "hasCarryOnBag": true,
+       "hasCheckedBag": true,
+       "included": [
+        {
+         "bagType": "cabin",
+         "description": "Cabin bag",
+         "passengerType": "ALL",
+         "pieces": 1,
+         "pricing": {
+          "display": {
+           "amount": 0,
+           "currency": "EUR"
+          },
+          "converted": false
+         },
+         "unit": "kg",
+         "weightKg": 8
+        },
+        {
+         "bagType": "checked",
+         "description": "Checked bag",
+         "passengerType": "ALL",
+         "pieces": 1,
+         "pricing": {
+          "display": {
+           "amount": 0,
+           "currency": "EUR"
+          },
+          "converted": false
+         },
+         "unit": "kg",
+         "weightKg": 23
+        }
+       ]
+      },
+      "fare": {
+       "family": "Economy Comfort",
+       "mixedCabin": false,
+       "mixedFareFamily": false,
+       "seatsRemaining": 9,
+       "features": [
+        {
+         "type": "priority_boarding",
+         "status": "not-offered",
+         "description": "Priority boarding not available",
+         "segments": [
+          {
+           "segmentKey": "cdcd9598",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "b72f26d2",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "2ace01e0",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "bd17d313",
+           "status": "not-offered"
+          }
+         ]
+        },
+        {
+         "type": "priority_security",
+         "status": "not-offered",
+         "description": "Priority security not available",
+         "segments": [
+          {
+           "segmentKey": "cdcd9598",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "b72f26d2",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "2ace01e0",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "bd17d313",
+           "status": "not-offered"
+          }
+         ]
+        },
+        {
+         "type": "priority_check_in",
+         "status": "not-offered",
+         "description": "Priority check-in not available",
+         "segments": [
+          {
+           "segmentKey": "cdcd9598",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "b72f26d2",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "2ace01e0",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "bd17d313",
+           "status": "not-offered"
+          }
+         ]
+        },
+        {
+         "type": "priority_baggage",
+         "status": "not-offered",
+         "description": "Priority baggage not available",
+         "segments": [
+          {
+           "segmentKey": "cdcd9598",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "b72f26d2",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "2ace01e0",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "bd17d313",
+           "status": "not-offered"
+          }
+         ]
+        },
+        {
+         "type": "lounge",
+         "status": "not-offered",
+         "description": "Lounge access not available",
+         "segments": [
+          {
+           "segmentKey": "cdcd9598",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "b72f26d2",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "2ace01e0",
+           "status": "not-offered"
+          },
+          {
+           "segmentKey": "bd17d313",
+           "status": "not-offered"
+          }
+         ]
+        },
+        {
+         "type": "mileage_accrual",
+         "status": "included",
+         "description": "Mileage accrual included",
+         "segments": [
+          {
+           "segmentKey": "cdcd9598",
+           "status": "included"
+          },
+          {
+           "segmentKey": "b72f26d2",
+           "status": "included"
+          },
+          {
+           "segmentKey": "2ace01e0",
+           "status": "included"
+          },
+          {
+           "segmentKey": "bd17d313",
+           "status": "included"
+          }
+         ]
+        }
+       ]
+      },
+      "segmentFares": [
+       {
+        "bookingCode": "T",
+        "cabin": "Economy",
+        "fareBasisCode": "TETCLSE0",
+        "fareFamily": "Economy Comfort",
+        "seatsRemaining": 9,
+        "segmentKey": "cdcd9598"
+       },
+       {
+        "bookingCode": "T",
+        "cabin": "Economy",
+        "fareBasisCode": "TETCLSE0",
+        "fareFamily": "Economy Comfort",
+        "seatsRemaining": 9,
+        "segmentKey": "b72f26d2"
+       },
+       {
+        "bookingCode": "T",
+        "cabin": "Economy",
+        "fareBasisCode": "TETCLSE0",
+        "fareFamily": "Economy Comfort",
+        "seatsRemaining": 9,
+        "segmentKey": "2ace01e0"
+       },
+       {
+        "bookingCode": "T",
+        "cabin": "Economy",
+        "fareBasisCode": "TETCLSE0",
+        "fareFamily": "Economy Comfort",
+        "seatsRemaining": 9,
+        "segmentKey": "bd17d313"
+       }
+      ],
+      "terms": {
+       "changeable": true,
+       "refundable": false,
+       "summary": [
+        {
+         "level": "danger",
+         "message": "Non-refundable"
+        },
+        {
+         "level": "warning",
+         "message": "Changes allowed with penalty"
+        },
+        {
+         "level": "warning",
+         "message": "Change fee (before departure): 80 EUR"
+        }
+       ],
+       "changeFee": {
+        "pricing": {
+         "display": {
+          "amount": 80,
+          "currency": "EUR"
+         },
+         "converted": false
+        },
+        "applicability": "beforeDeparture",
+        "label": "Change fee (before departure)"
+       },
+       "hasChangeFee": true
+      },
+      "loyaltyProgramsSupported": true
+     },
+     "connections": [
+      {
+       "arrivalAirportCode": "ZRH",
+       "arrivalAirportName": "Zürich Airport",
+       "arrivalTime": "2027-03-10T08:25:00",
+       "changeAirport": false,
+       "departureAirportCode": "ZRH",
+       "departureAirportName": "Zürich Airport",
+       "departureTime": "2027-03-10T09:35:00",
+       "direction": "OUTBOUND",
+       "duration": {
+        "iso8601": "PT1H10M",
+        "minutes": 70
+       },
+       "overnight": false
+      },
+      {
+       "arrivalAirportCode": "ZRH",
+       "arrivalAirportName": "Zürich Airport",
+       "arrivalTime": "2027-03-17T19:25:00",
+       "changeAirport": false,
+       "departureAirportCode": "ZRH",
+       "departureAirportName": "Zürich Airport",
+       "departureTime": "2027-03-17T20:45:00",
+       "direction": "INBOUND",
+       "duration": {
+        "iso8601": "PT1H20M",
+        "minutes": 80
+       },
+       "overnight": false
+      }
+     ],
+     "offers": [
+      {
+       "offerId": "AwJ2MQAAAABrKEjZI4gcntuKfXFKr1thwIQ9_wm2",
+       "searchId": "01a290362e5b72209cd61e91358c11fb",
+       "expiration": "2026-12-19T21:40:01.540Z",
+       "pricing": {
+        "display": {
+         "total": 403.21,
+         "currency": "EUR",
+         "base": 184,
+         "fees": 0,
+         "taxes": 219.21,
+         "perPassenger": {
+          "adult": {
+           "base": 184,
+           "currency": "EUR",
+           "fees": 0,
+           "taxes": 219.21,
+           "total": 403.21
+          },
+          "child": {
+           "base": 0,
+           "currency": "EUR",
+           "fees": 0,
+           "taxes": 0,
+           "total": 0
+          },
+          "infant": {
+           "base": 0,
+           "currency": "EUR",
+           "fees": 0,
+           "taxes": 0,
+           "total": 0
+          }
+         }
+        },
+        "converted": false
+       },
+       "baggage": {
+        "hasCarryOnBag": true,
+        "hasCheckedBag": true,
+        "included": [
+         {
+          "bagType": "cabin",
+          "description": "Cabin bag",
+          "passengerType": "ALL",
+          "pieces": 1,
+          "pricing": {
+           "display": {
+            "amount": 0,
+            "currency": "EUR"
+           },
+           "converted": false
+          },
+          "unit": "kg",
+          "weightKg": 8
+         },
+         {
+          "bagType": "checked",
+          "description": "Checked bag",
+          "passengerType": "ALL",
+          "pieces": 1,
+          "pricing": {
+           "display": {
+            "amount": 0,
+            "currency": "EUR"
+           },
+           "converted": false
+          },
+          "unit": "kg",
+          "weightKg": 23
+         }
+        ]
+       },
+       "fare": {
+        "family": "Economy Comfort",
+        "mixedCabin": false,
+        "mixedFareFamily": false,
+        "seatsRemaining": 9,
+        "features": [
+         {
+          "type": "priority_boarding",
+          "status": "not-offered",
+          "description": "Priority boarding not available",
+          "segments": [
+           {
+            "segmentKey": "cdcd9598",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "b72f26d2",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "2ace01e0",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "bd17d313",
+            "status": "not-offered"
+           }
+          ]
+         },
+         {
+          "type": "priority_security",
+          "status": "not-offered",
+          "description": "Priority security not available",
+          "segments": [
+           {
+            "segmentKey": "cdcd9598",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "b72f26d2",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "2ace01e0",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "bd17d313",
+            "status": "not-offered"
+           }
+          ]
+         },
+         {
+          "type": "priority_check_in",
+          "status": "not-offered",
+          "description": "Priority check-in not available",
+          "segments": [
+           {
+            "segmentKey": "cdcd9598",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "b72f26d2",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "2ace01e0",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "bd17d313",
+            "status": "not-offered"
+           }
+          ]
+         },
+         {
+          "type": "priority_baggage",
+          "status": "not-offered",
+          "description": "Priority baggage not available",
+          "segments": [
+           {
+            "segmentKey": "cdcd9598",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "b72f26d2",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "2ace01e0",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "bd17d313",
+            "status": "not-offered"
+           }
+          ]
+         },
+         {
+          "type": "lounge",
+          "status": "not-offered",
+          "description": "Lounge access not available",
+          "segments": [
+           {
+            "segmentKey": "cdcd9598",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "b72f26d2",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "2ace01e0",
+            "status": "not-offered"
+           },
+           {
+            "segmentKey": "bd17d313",
+            "status": "not-offered"
+           }
+          ]
+         },
+         {
+          "type": "mileage_accrual",
+          "status": "included",
+          "description": "Mileage accrual included",
+          "segments": [
+           {
+            "segmentKey": "cdcd9598",
+            "status": "included"
+           },
+           {
+            "segmentKey": "b72f26d2",
+            "status": "included"
+           },
+           {
+            "segmentKey": "2ace01e0",
+            "status": "included"
+           },
+           {
+            "segmentKey": "bd17d313",
+            "status": "included"
+           }
+          ]
+         }
+        ]
+       },
+       "segmentFares": [
+        {
+         "bookingCode": "T",
+         "cabin": "Economy",
+         "fareBasisCode": "TETCLSE0",
+         "fareFamily": "Economy Comfort",
+         "seatsRemaining": 9,
+         "segmentKey": "cdcd9598"
+        },
+        {
+         "bookingCode": "T",
+         "cabin": "Economy",
+         "fareBasisCode": "TETCLSE0",
+         "fareFamily": "Economy Comfort",
+         "seatsRemaining": 9,
+         "segmentKey": "b72f26d2"
+        },
+        {
+         "bookingCode": "T",
+         "cabin": "Economy",
+         "fareBasisCode": "TETCLSE0",
+         "fareFamily": "Economy Comfort",
+         "seatsRemaining": 9,
+         "segmentKey": "2ace01e0"
+        },
+        {
+         "bookingCode": "T",
+         "cabin": "Economy",
+         "fareBasisCode": "TETCLSE0",
+         "fareFamily": "Economy Comfort",
+         "seatsRemaining": 9,
+         "segmentKey": "bd17d313"
+        }
+       ],
+       "terms": {
+        "changeable": true,
+        "refundable": false,
+        "summary": [
+         {
+          "level": "danger",
+          "message": "Non-refundable"
+         },
+         {
+          "level": "warning",
+          "message": "Changes allowed with penalty"
+         },
+         {
+          "level": "warning",
+          "message": "Change fee (before departure): 80 EUR"
+         }
+        ],
+        "changeFee": {
+         "pricing": {
+          "display": {
+           "amount": 80,
+           "currency": "EUR"
+          },
+          "converted": false
+         },
+         "applicability": "beforeDeparture",
+         "label": "Change fee (before departure)"
+        },
+        "hasChangeFee": true
+       },
+       "loyaltyProgramsSupported": true
+      }
+     ],
+     "isCheapest": false,
+     "journeyKey": "7ebf6e3340a8837a",
+     "legDurations": [
+      {
+       "dayChange": 0,
+       "direction": "OUTBOUND",
+       "duration": {
+        "iso8601": "PT5H35M",
+        "minutes": 335
+       },
+       "overnightFlight": false
+      },
+      {
+       "dayChange": 0,
+       "direction": "INBOUND",
+       "duration": {
+        "iso8601": "PT5H50M",
+        "minutes": 350
+       },
+       "overnightFlight": false
+      }
+     ],
+     "parameters": {
+      "adults": 0,
+      "children": 0,
+      "infants": 0
+     },
+     "segments": [
+      {
+       "arrivalTime": "2027-03-10T08:25:00",
+       "carrier": {
+        "marketingCode": "LX",
+        "marketingName": "Swiss",
+        "operatingCode": "LX",
+        "operatingName": "Swiss"
+       },
+       "departureTime": "2027-03-10T07:00:00",
+       "originCode": "AMS",
+       "destinationCode": "ZRH",
+       "direction": "OUTBOUND",
+       "duration": {
+        "iso8601": "PT1H25M",
+        "minutes": 85
+       },
+       "flight": {
+        "marketingNumber": "737",
+        "operatingNumber": "737"
+       },
+       "segmentKey": "cdcd9598",
+       "originName": "Amsterdam Airport Schiphol",
+       "destinationName": "Zürich Airport",
+       "stopCount": 0
+      },
+      {
+       "arrivalTime": "2027-03-10T11:35:00",
+       "carrier": {
+        "marketingCode": "LX",
+        "marketingName": "Swiss",
+        "operatingCode": "LX",
+        "operatingName": "Swiss"
+       },
+       "departureTime": "2027-03-10T09:35:00",
+       "originCode": "ZRH",
+       "destinationCode": "LIS",
+       "direction": "OUTBOUND",
+       "duration": {
+        "iso8601": "PT3H",
+        "minutes": 180
+       },
+       "flight": {
+        "marketingNumber": "2086",
+        "operatingNumber": "2086"
+       },
+       "segmentKey": "b72f26d2",
+       "originName": "Zürich Airport",
+       "destinationName": "Lisbon Humberto Delgado Airport",
+       "stopCount": 0
+      },
+      {
+       "arrivalTime": "2027-03-17T19:25:00",
+       "carrier": {
+        "marketingCode": "LX",
+        "marketingName": "Swiss",
+        "operatingCode": "LX",
+        "operatingName": "Swiss"
+       },
+       "departureTime": "2027-03-17T15:35:00",
+       "originCode": "LIS",
+       "destinationCode": "ZRH",
+       "direction": "INBOUND",
+       "duration": {
+        "iso8601": "PT2H50M",
+        "minutes": 170
+       },
+       "flight": {
+        "marketingNumber": "2085",
+        "operatingNumber": "2085"
+       },
+       "segmentKey": "2ace01e0",
+       "originName": "Lisbon Humberto Delgado Airport",
+       "destinationName": "Zürich Airport",
+       "stopCount": 0
+      },
+      {
+       "arrivalTime": "2027-03-17T22:25:00",
+       "carrier": {
+        "marketingCode": "LX",
+        "marketingName": "Swiss",
+        "operatingCode": "LX",
+        "operatingName": "Swiss"
+       },
+       "departureTime": "2027-03-17T20:45:00",
+       "originCode": "ZRH",
+       "destinationCode": "AMS",
+       "direction": "INBOUND",
+       "duration": {
+        "iso8601": "PT1H40M",
+        "minutes": 100
+       },
+       "flight": {
+        "marketingNumber": "736",
+        "operatingNumber": "736"
+       },
+       "segmentKey": "bd17d313",
+       "originName": "Zürich Airport",
+       "destinationName": "Amsterdam Airport Schiphol",
+       "stopCount": 0
+      }
+     ],
+     "timestamp": "2026-12-19T21:30:01.540Z",
+     "totalDuration": {
+      "iso8601": "PT11H25M",
+      "minutes": 685
+     }
+    }
+   ],
+   "sortMetadata": null,
+   "searchId": "01a290362e5b72209cd61e91358c11fb",
+   "sessionId": "session_fixture"
+  }
+ ]
+}

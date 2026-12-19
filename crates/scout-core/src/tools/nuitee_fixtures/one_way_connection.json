@@ -1,0 +1,301 @@
+{
+ "data": [
+  {
+   "journeys": [
+    {
+     "cheapestOffer": {
+      "offerId": "AwJ2MQAAAABrKEkg_vFNamAcc4Bfi_2JZ1e7Bek_",
+      "searchId": "01a29037423871b28dfbcfc5ed4ab447",
+      "expiration": "2026-12-19T21:41:10.271Z",
+      "pricing": {
+       "display": {
+        "total": 1257.88,
+        "currency": "EUR",
+        "base": 943.42,
+        "fees": 0,
+        "taxes": 314.46,
+        "perPassenger": {
+         "adult": {
+          "base": 471.71,
+          "currency": "EUR",
+          "fees": 0,
+          "taxes": 157.24,
+          "total": 628.94
+         },
+         "child": {
+          "base": 353.78,
+          "currency": "EUR",
+          "fees": 0,
+          "taxes": 117.93,
+          "total": 471.71
+         },
+         "infant": {
+          "base": 47.17,
+          "currency": "EUR",
+          "fees": 0,
+          "taxes": 15.72,
+          "total": 62.89
+         }
+        }
+       },
+       "converted": false
+      },
+      "baggage": {
+       "hasCarryOnBag": false,
+       "hasCheckedBag": false,
+       "included": [
+        {
+         "bagType": "personal",
+         "description": "Personal item (backpack/handbag)",
+         "passengerType": "ALL",
+         "pieces": 1,
+         "pricing": {
+          "display": {
+           "amount": 0,
+           "currency": "EUR"
+          },
+          "converted": false
+         },
+         "size": "40x30x20cm",
+         "weightKg": 5
+        }
+       ]
+      },
+      "fare": {
+       "family": "Economy Light",
+       "mixedCabin": false,
+       "mixedFareFamily": false,
+       "seatsRemaining": 9
+      },
+      "segmentFares": [
+       {
+        "bookingCode": "L",
+        "cabin": "Economy",
+        "fareBasisCode": "LOWAMS",
+        "fareFamily": "Economy Light",
+        "seatsRemaining": 9,
+        "segmentKey": "63acb5c8"
+       },
+       {
+        "bookingCode": "L",
+        "cabin": "Economy",
+        "fareBasisCode": "LOWAMS",
+        "fareFamily": "Economy Light",
+        "seatsRemaining": 9,
+        "segmentKey": "25d1c40d"
+       }
+      ],
+      "terms": {
+       "changeable": false,
+       "refundable": false,
+       "summary": [
+        {
+         "level": "warning",
+         "message": "Non-refundable ticket"
+        },
+        {
+         "level": "danger",
+         "message": "Non-changeable ticket"
+        }
+       ]
+      }
+     },
+     "connections": [
+      {
+       "arrivalAirportCode": "DEL",
+       "arrivalAirportName": "Indira Gandhi International Airport",
+       "arrivalTime": "2027-03-10T22:52:00",
+       "changeAirport": false,
+       "departureAirportCode": "DEL",
+       "departureAirportName": "Indira Gandhi International Airport",
+       "departureTime": "2027-03-11T00:38:00",
+       "direction": "OUTBOUND",
+       "duration": {
+        "iso8601": "PT1H46M",
+        "minutes": 106
+       },
+       "overnight": true
+      }
+     ],
+     "offers": [
+      {
+       "offerId": "AwJ2MQAAAABrKEkgsJVXQpOZI9J4IF-wUvg2DI4a",
+       "searchId": "01a29037423871b28dfbcfc5ed4ab447",
+       "expiration": "2026-12-19T21:41:10.271Z",
+       "pricing": {
+        "display": {
+         "total": 1257.88,
+         "currency": "EUR",
+         "base": 943.42,
+         "fees": 0,
+         "taxes": 314.46,
+         "perPassenger": {
+          "adult": {
+           "base": 471.71,
+           "currency": "EUR",
+           "fees": 0,
+           "taxes": 157.24,
+           "total": 628.94
+          },
+          "child": {
+           "base": 353.78,
+           "currency": "EUR",
+           "fees": 0,
+           "taxes": 117.93,
+           "total": 471.71
+          },
+          "infant": {
+           "base": 47.17,
+           "currency": "EUR",
+           "fees": 0,
+           "taxes": 15.72,
+           "total": 62.89
+          }
+         }
+        },
+        "converted": false
+       },
+       "baggage": {
+        "hasCarryOnBag": false,
+        "hasCheckedBag": false,
+        "included": [
+         {
+          "bagType": "personal",
+          "description": "Personal item (backpack/handbag)",
+          "passengerType": "ALL",
+          "pieces": 1,
+          "pricing": {
+           "display": {
+            "amount": 0,
+            "currency": "EUR"
+           },
+           "converted": false
+          },
+          "size": "40x30x20cm",
+          "weightKg": 5
+         }
+        ]
+       },
+       "fare": {
+        "family": "Economy Light",
+        "mixedCabin": false,
+        "mixedFareFamily": false,
+        "seatsRemaining": 9
+       },
+       "segmentFares": [
+        {
+         "bookingCode": "L",
+         "cabin": "Economy",
+         "fareBasisCode": "LOWAMS",
+         "fareFamily": "Economy Light",
+         "seatsRemaining": 9,
+         "segmentKey": "63acb5c8"
+        },
+        {
+         "bookingCode": "L",
+         "cabin": "Economy",
+         "fareBasisCode": "LOWAMS",
+         "fareFamily": "Economy Light",
+         "seatsRemaining": 9,
+         "segmentKey": "25d1c40d"
+        }
+       ],
+       "terms": {
+        "changeable": false,
+        "refundable": false,
+        "summary": [
+         {
+          "level": "warning",
+          "message": "Non-refundable ticket"
+         },
+         {
+          "level": "danger",
+          "message": "Non-changeable ticket"
+         }
+        ]
+       }
+      }
+     ],
+     "isCheapest": false,
+     "journeyKey": "69e002e592c73142",
+     "legDurations": [
+      {
+       "dayChange": 1,
+       "direction": "OUTBOUND",
+       "duration": {
+        "iso8601": "PT15H54M",
+        "minutes": 954
+       },
+       "overnightFlight": true
+      }
+     ],
+     "parameters": {
+      "adults": 0,
+      "children": 0,
+      "infants": 0
+     },
+     "segments": [
+      {
+       "arrivalTime": "2027-03-10T22:52:00",
+       "carrier": {
+        "marketingCode": "ND",
+        "marketingName": "Nuitée Air",
+        "operatingCode": "ND",
+        "operatingName": "Nuitée Air"
+       },
+       "departureTime": "2027-03-10T09:40:00",
+       "originCode": "AMS",
+       "destinationCode": "DEL",
+       "direction": "OUTBOUND",
+       "duration": {
+        "iso8601": "PT8H42M",
+        "minutes": 522
+       },
+       "flight": {
+        "marketingNumber": "5698",
+        "operatingNumber": "5698"
+       },
+       "segmentKey": "63acb5c8",
+       "originName": "Amsterdam Airport Schiphol",
+       "destinationName": "Indira Gandhi International Airport",
+       "stopCount": 0
+      },
+      {
+       "arrivalTime": "2027-03-11T08:34:00",
+       "carrier": {
+        "marketingCode": "ND",
+        "marketingName": "Nuitée Air",
+        "operatingCode": "ND",
+        "operatingName": "Nuitée Air"
+       },
+       "departureTime": "2027-03-11T00:38:00",
+       "originCode": "DEL",
+       "destinationCode": "HKG",
+       "direction": "OUTBOUND",
+       "duration": {
+        "iso8601": "PT5H26M",
+        "minutes": 326
+       },
+       "flight": {
+        "marketingNumber": "255",
+        "operatingNumber": "255"
+       },
+       "segmentKey": "25d1c40d",
+       "originName": "Indira Gandhi International Airport",
+       "destinationName": "Hong Kong International Airport",
+       "stopCount": 0
+      }
+     ],
+     "timestamp": "2026-12-19T21:31:10.271Z",
+     "totalDuration": {
+      "iso8601": "PT15H54M",
+      "minutes": 954
+     }
+    }
+   ],
+   "sortMetadata": null,
+   "searchId": "01a290362e5b72209cd61e91358c11fb",
+   "sessionId": "session_fixture"
+  }
+ ]
+}

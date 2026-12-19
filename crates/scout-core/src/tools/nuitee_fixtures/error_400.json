@@ -1,0 +1,1 @@
+{"error":{"code":41002,"description":"field 'Legs' is required","key":"bodyRequest.legs","message":"required search field is missing"}}

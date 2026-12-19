@@ -1384,6 +1384,43 @@ mod tests {
         assert_eq!(flights[0].currency, "EUR");
     }
 
+    /// Against Nuitee itself: one search and one request for links.
+    /// `NUITEE_API_KEY=… cargo test -p scout-core --lib nuitee_live -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "reaches Nuitee and needs NUITEE_API_KEY"]
+    async fn nuitee_live_a_search_and_a_link() {
+        let key = std::env::var("NUITEE_API_KEY").expect("NUITEE_API_KEY");
+        let client = NuiteeClient::new(reqwest::Client::new(), key, NUITEE_API_BASE.to_string()).with_market("NL");
+        let on = |days: i64| (chrono::Utc::now().date_naive() + chrono::Duration::days(days)).format("%Y-%m-%d").to_string();
+        let query = crate::tools::duffel::FlightQuery {
+            origin: "AMS".to_string(),
+            destination: "LIS".to_string(),
+            departure_date: on(80),
+            return_date: Some(on(87)),
+            adults: Some(1),
+            cabin_class: None,
+            max_connections: Some(0),
+            flex_days: None,
+        };
+        let began = std::time::Instant::now();
+        let flights = client.search(&query).await.unwrap();
+        println!("search: {} flights in {:?}, sandbox {}", flights.len(), began.elapsed(), client.is_sandbox());
+        assert!(!flights.is_empty());
+        let ids: std::collections::HashSet<&str> = flights.iter().map(|f| f.offer_id.as_str()).collect();
+        assert_eq!(ids.len(), flights.len(), "every row has an id of its own");
+        for f in flights.iter().take(3) {
+            println!("  {} {} {:.2} {} bags {:?}/{:?}", f.offer_id, f.airline, f.price, f.currency, f.carry_on_bags, f.checked_bags);
+            for leg in &f.legs {
+                println!("    {} [{}] {:?}", leg.itinerary, leg.flights.join(","), leg.duration);
+            }
+        }
+        assert!(flights.iter().all(|f| f.currency == "EUR" && f.legs.len() == 2 && f.legs.iter().all(|l| l.stops == 0)));
+        let cheapest = flights.iter().min_by(|a, b| a.price.total_cmp(&b.price)).unwrap();
+        let began = std::time::Instant::now();
+        let links = client.booking_links(cheapest, NuiteeClient::party_of(&cheapest.offer_id)).await;
+        println!("links for {} at {:.2}: {:?} in {:?}", cheapest.offer_id, cheapest.price, links, began.elapsed());
+    }
+
     #[tokio::test]
     async fn a_spent_link_allowance_is_said_as_such() {
         let server = MockServer::start().await;

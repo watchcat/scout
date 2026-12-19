@@ -4,7 +4,7 @@
 
 **Shopping:** Scout searches local shops and second-hand marketplaces. It links to source listings and compares prices including delivery and cost per unit when the data is available. It flags unverified prices and missing shipping costs. Coverage is strongest in the Netherlands and elsewhere in Europe. Price watches check daily and send alerts on Telegram.
 
-**Trip planning:** Scout compares flights by fare, layovers, and baggage. It distinguishes bookable fares from estimates and builds shareable day-by-day itineraries. Users can add stays and train bookings or review and import details from confirmations and PDF tickets.
+**Trip planning:** Scout compares flights by fare, layovers, and baggage. It distinguishes bookable fares from estimates and builds shareable day-by-day itineraries. Fare watches check a route daily and send a Telegram alert when the fare reaches a target or drops, or when nearby dates are cheaper. Users can add stays and train bookings or review and import details from confirmations and PDF tickets.
 
 **Access and limits:** Scout does not buy products or book travel. Users buy or book directly with the seller or travel provider. Hosted access opens in invite rounds. The homepage shows current availability.
 

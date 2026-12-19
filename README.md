@@ -19,10 +19,10 @@ Scout is two things behind one chat:
 - **[Shopping](#part-one-shopping).** It finds products, opens the pages,
   reads the real price, compares offers on what they cost delivered, watches a
   price for you and remembers what you bought.
-- **[Trips](#part-two-trips).** It searches live fares, builds a multi-city
-  plan across as many messages as it takes, and keeps that plan on a page you
-  can share, with the hotel confirmations mailed to it filed beside the
-  flights.
+- **[Trips](#part-two-trips).** It searches live fares, watches one and
+  tells you when it is cheap, builds a multi-city plan across as many
+  messages as it takes, and keeps that plan on a page you can share, with
+  the hotel confirmations mailed to it filed beside the flights.
 
 It never buys anything. You get verified links and arithmetic done in Rust
 rather than guessed at, and the purchase stays in your hands.
@@ -142,8 +142,9 @@ and goes to find the right one.
   price at three checks running; or when nothing at all could be read for
   seven days running, with the day a price was last read; or at sixty days,
   with the lowest price it read
-- List your watches or stop one by asking. Ten at a time, and only where
-  Scout has a Telegram chat to tell you in — a watch is a promise to come back
+- List your watches or stop one by asking. Ten at a time, [fare
+  watches](#watching-a-fare) counted with them, and only where Scout has a
+  Telegram chat to tell you in — a watch is a promise to come back
 
 **Reads a price behind a choice** *(the shop desk, `SHOP_DESK`)*
 - Some pages show a size's or a colour's price only after it is chosen, and
@@ -307,6 +308,35 @@ and putting them in one list without saying so is how a comparison lies.
 
 One flight question, followed from the message to the reply, is written down
 in [`docs/how-flight-search-works.md`](docs/how-flight-search-works.md).
+
+### Watching a fare
+
+*Needs an Ignav key, and a Telegram chat to tell you in.*
+
+- *"Tell me when Amsterdam to Lisbon in May is under €120."* Name the dates
+  of a trip, or a window of up to 31 days for a trip of a set length, and
+  either a price or nothing at all: with no price named, the watch waits for
+  the fare to fall 15% from what it was when you asked. The first answer
+  says the fare it read, so a wrong route or a wrong currency shows on day
+  one
+- **One request a day, no model in the loop.** A calendar of the cheapest
+  fare for each date is read once a day and compared in Rust. Only a fare
+  at or under the line is searched for properly, and the message you get
+  carries that search's flight, with its airline, times and price, labelled
+  bookable or "from" as every other fare is. A calendar estimate no search
+  bore out is never announced
+- **Other dates, if they are cheaper.** A watch on exact dates reads the
+  fortnight either side of them as well. When the same trip leaving another
+  day is at least 10% cheaper, and by 15 or more of the watch's currency,
+  Scout says so, once, and keeps watching the dates you asked for
+- A hit ends the watch. So do the dates going by, three checks with no fare
+  priced, or a week in which nothing could be read, and each of those says
+  why. Five fare watches at a time, inside the ten of both kinds; asking
+  for your watches lists both, and stopping one works on either
+- **Two providers, in two roles.** One prices a span of dates in a single
+  request, the other prices one journey and names the flights. Today the
+  first is Ignav and the second is Duffel and Ignav merged, or Ignav alone;
+  the pair is chosen in one function, which is where a third provider goes
 
 ### The trip builder
 
@@ -498,9 +528,17 @@ the only way onto an itinerary is a click on the page.
 - **A range is one search per day.** Scout prices a range one day at a
   time, so ±3 days is the ceiling; the big sites answer month views from
   caches of indicative fares, which is a different and less honest product.
-  Duffel prices one day per search. Ignav's pricing page now lists a
-  cheapest-dates search over up to 31 dates as one request, which Scout does
-  not use yet.
+  Duffel prices one day per search. Ignav's cheapest-dates search prices up
+  to 31 dates in one request, and Scout uses it only where an estimate is
+  enough to decide whether to look closer: behind a [fare
+  watch](#watching-a-fare).
+- **A fare watch watches an estimate, once a day.** The calendar it reads
+  holds Ignav's approximate fares, so a fare can be under your line on the
+  calendar and over it in the search that follows; that day says nothing,
+  and the watch goes on. A sale that comes and goes inside a day can be
+  missed. A watch keeps the currency and the market it began in. It watches
+  one adult in economy unless you said otherwise, never holds a seat, and a
+  fare it announces is one that was there when it looked.
 - **A finalised trip hands out links unevenly.** Ignav segments resolve to
   real sellers; Duffel segments give you the airline and the flight numbers
   and nothing to click, because Duffel gates hosted checkout until they
@@ -766,7 +804,7 @@ compiles from source.
 | `DUFFEL_API_KEY` | — | flight search. A `duffel_test_` key is free and returns Duffel's fake airline; a live key bills per search |
 | `DUFFEL_MARKUP_RATE` | — | booking fee as a rate (`0.03` = 3%). Applied to quoted prices **and** the checkout, so they cannot diverge; refuses to start without `DUFFEL_LINKS_ENABLED` |
 | `DUFFEL_LINKS_ENABLED` | `false` | Duffel gates hosted checkout on new accounts — set once they enable it |
-| `IGNAV_API_KEY` | — | second flights provider. 1,000 free requests, then $0.002 each. Prices are approximate, not bookable, and labelled as such |
+| `IGNAV_API_KEY` | — | second flights provider, and the one a fare watch reads its calendar from: without it no fare can be watched. 1,000 free requests, then $0.002 each; a live fare watch costs one a day, and up to two more on a day its fare looks cheap. Prices are approximate, not bookable, and labelled as such |
 | `RESEND_WEBHOOK_SECRET` | — | signing secret of the `email.received` webhook that delivers mail to `/inbound/resend`; unset means no booking address |
 | `RESEND_BASE_URL` | `https://api.resend.com` | where the Resend API lives; the worker fetches each message's body and attachments from it |
 | `INBOX_DOMAIN` | `goodscout.fyi` | the domain the booking addresses are on; must be the one Resend receives for |
@@ -950,9 +988,9 @@ flowchart TD
 
     core --> main["Main agent<br/>up to 15 tools of its own"]
     main --> shoptools["Shopping tools<br/>search_web, search_secondhand, search_bol *,<br/>fetch_page, compare_prices"]
-    main --> memtools["Memory tools<br/>purchases, facts, reminders, price watches"]
+    main --> memtools["Memory tools<br/>purchases, facts, reminders, price and fare watches"]
     main --> shopdesk["ask_shops *<br/>shop desk: one nested run a page, 6 tools"]
-    main --> flightdesk["ask_flights *<br/>flight desk: one nested agent, up to 15 tools"]
+    main --> flightdesk["ask_flights *<br/>flight desk: one nested agent, up to 16 tools"]
 
     shopdesk --> pod["scout-browser pod<br/>sessions"]
     shoptools --> pod2["scout-browser pod<br/>renders"]

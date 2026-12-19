@@ -19,7 +19,7 @@ use crate::fare_watch::{
 };
 use crate::metrics::Metrics;
 use crate::store::{FareCheck, FareWatch, FareWatchStarted, NewFareWatch, Store};
-use crate::tools::duffel::{DuffelClient, Flight, FlightQuery, Leg, merged_search};
+use crate::tools::duffel::{DuffelClient, Flight, FlightQuery, Leg, Providers, merged_search};
 use crate::tools::ignav::{CALENDAR_MAX_DAYS, CalendarDay, IgnavClient};
 use crate::watch::{self, Answer, Pass, at_or_under, money, tidy_title};
 use std::time::Duration;
@@ -231,7 +231,12 @@ impl ExactFares for MergedExact {
             flex_days: None,
         };
         let mut flights =
-            merged_search(self.duffel.as_ref(), Some(&in_market(&self.ignav, watch)), &query).await.map_err(short)?;
+            merged_search(
+                Providers { duffel: self.duffel.as_ref(), ignav: Some(&in_market(&self.ignav, watch)), nuitee: None },
+                &query,
+            )
+            .await
+            .map_err(short)?;
         // One currency is watched; the rest is not compared against it, here
         // as in every ranking.
         let wanted = currency.to_uppercase();

@@ -237,6 +237,10 @@ impl FlightSearchTool {
         self.duffel.as_ref().map_or(0.0, |c| c.markup_rate())
     }
 
+    fn providers(&self) -> Providers<'_> {
+        Providers { duffel: self.duffel.as_ref(), ignav: self.ignav.as_ref(), nuitee: None }
+    }
+
     /// One day of the window: from this request's memo if it is there,
     /// otherwise bought from Duffel and remembered.
     async fn one_day(
@@ -253,7 +257,7 @@ impl FlightSearchTool {
             return (day, Ok(flights));
         }
 
-        let found = merged_search_noting(self.duffel.as_ref(), self.ignav.as_ref(), &day).await;
+        let found = merged_search_noting(self.providers(), &day).await;
         self.note_search().await;
         let (flights, one_failed) = match found {
             Ok(found) => found,
@@ -366,30 +370,35 @@ async fn note_search(store: crate::store::Store, account_id: i64) {
 /// One provider failing must not lose the other's answer; only every
 /// configured provider failing is a failed search. Shared by `search_flights`
 /// and by trip finalisation so a re-price sees what the original search saw.
-pub async fn merged_search(
-    duffel: Option<&DuffelClient>,
-    ignav: Option<&crate::tools::ignav::IgnavClient>,
-    day: &FlightQuery,
-) -> Result<Vec<Flight>, DuffelError> {
-    merged_search_noting(duffel, ignav, day).await.map(|(flights, _)| flights)
+pub async fn merged_search(providers: Providers<'_>, day: &FlightQuery) -> Result<Vec<Flight>, DuffelError> {
+    merged_search_noting(providers, day).await.map(|(flights, _)| flights)
 }
 
-/// [`merged_search`], and whether one provider failed where the other
-/// answered: the flights are then one provider's view of the day.
-async fn merged_search_noting(
-    duffel: Option<&DuffelClient>,
-    ignav: Option<&crate::tools::ignav::IgnavClient>,
+/// [`merged_search`], and whether a provider failed where another
+/// answered: the flights are then not every provider's view of the day.
+///
+/// Nuitee answers its own upstream failures with no flights and no error,
+/// so an empty answer from it is read as no flights and raises nothing
+/// here. That is a failure this cannot see.
+pub(crate) async fn merged_search_noting(
+    providers: Providers<'_>,
     day: &FlightQuery,
 ) -> Result<(Vec<Flight>, bool), DuffelError> {
-    let (from_duffel, from_ignav) = futures::future::join(
+    let (from_duffel, from_ignav, from_nuitee) = futures::future::join3(
         async {
-            match duffel {
+            match providers.duffel {
                 Some(client) => Some(client.search(day).await.map_err(|e| e.to_string())),
                 None => None,
             }
         },
         async {
-            match ignav {
+            match providers.ignav {
+                Some(client) => Some(client.search(day).await.map_err(|e| e.to_string())),
+                None => None,
+            }
+        },
+        async {
+            match providers.nuitee {
                 Some(client) => Some(client.search(day).await.map_err(|e| e.to_string())),
                 None => None,
             }
@@ -399,7 +408,7 @@ async fn merged_search_noting(
 
     let mut flights = Vec::new();
     let mut failure = None;
-    for (name, result) in [("duffel", from_duffel), ("ignav", from_ignav)] {
+    for (name, result) in [("duffel", from_duffel), ("ignav", from_ignav), ("nuitee", from_nuitee)] {
         match result {
             Some(Ok(found)) => flights.extend(found),
             Some(Err(e)) => {
@@ -567,6 +576,7 @@ pub struct Connection {
 pub enum Source {
     Duffel,
     Ignav,
+    Nuitee,
 }
 
 /// How much a price can be relied on.
@@ -581,6 +591,10 @@ pub enum Source {
 pub enum PriceStatus {
     /// Duffel: a live offer, payable at this price until it expires.
     Bookable,
+    /// Nuitee: a live price in its own system, payable only through its
+    /// own checkout, which Scout does not have. Measured in its sandbox,
+    /// the airline's site asked a fifth more for the same flights.
+    Live,
     /// Ignav `verified`: checked against the seller, but still a price
     /// elsewhere rather than one held for this traveller.
     Approximate,
@@ -591,6 +605,51 @@ pub enum PriceStatus {
 impl PriceStatus {
     pub fn is_bookable(self) -> bool {
         matches!(self, PriceStatus::Bookable)
+    }
+
+    /// Which copy of one journey is kept when two providers quote it: the
+    /// higher standing, whatever it costs.
+    pub(crate) fn standing(self) -> u8 {
+        match self {
+            PriceStatus::Bookable => 3,
+            PriceStatus::Live => 2,
+            PriceStatus::Approximate => 1,
+            PriceStatus::Unconfirmed => 0,
+        }
+    }
+
+    /// The status as a reply may say it.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            PriceStatus::Bookable => "bookable",
+            PriceStatus::Live => "live",
+            PriceStatus::Approximate => "approximate",
+            PriceStatus::Unconfirmed => "unconfirmed",
+        }
+    }
+}
+
+/// Every flight provider an install has. Any may be absent; a search asks
+/// the ones that are there.
+#[derive(Clone, Copy, Default)]
+pub struct Providers<'a> {
+    pub duffel: Option<&'a DuffelClient>,
+    pub ignav: Option<&'a crate::tools::ignav::IgnavClient>,
+    pub nuitee: Option<&'a crate::tools::nuitee::NuiteeClient>,
+}
+
+impl Providers<'_> {
+    pub fn any(&self) -> bool {
+        self.duffel.is_some() || self.ignav.is_some() || self.nuitee.is_some()
+    }
+
+    /// `"duffel+ignav+nuitee"`: the configured ones, in that order.
+    pub fn names(&self) -> String {
+        [("duffel", self.duffel.is_some()), ("ignav", self.ignav.is_some()), ("nuitee", self.nuitee.is_some())]
+            .into_iter()
+            .filter_map(|(name, there)| there.then_some(name))
+            .collect::<Vec<_>>()
+            .join("+")
     }
 }
 
@@ -753,13 +812,23 @@ pub fn rank(flights: Vec<Flight>) -> Option<FlightResults> {
     // is the carousel price all over again.
     if !cheapest.price_status.is_bookable() {
         let bookable = rows.iter().find(|f| f.price_status.is_bookable());
-        let mut note = format!(
-            "the cheapest row is an approximate {} price, not a bookable one — quote it as \
-             'from {:.2} {currency}' and say it is a fare seen elsewhere that still has to be \
-             checked on the seller's own page",
-            provider(cheapest.source),
-            cheapest.price
-        );
+        let mut note = if cheapest.price_status == PriceStatus::Live {
+            format!(
+                "the cheapest row is a live {} price, not a bookable one — quote it as \
+                 'from {:.2} {currency}' and say it is a price Scout cannot sell, and that the \
+                 airline's own page may ask more",
+                provider(cheapest.source),
+                cheapest.price
+            )
+        } else {
+            format!(
+                "the cheapest row is an approximate {} price, not a bookable one — quote it as \
+                 'from {:.2} {currency}' and say it is a fare seen elsewhere that still has to be \
+                 checked on the seller's own page",
+                provider(cheapest.source),
+                cheapest.price
+            )
+        };
         if let Some(sure) = bookable {
             note.push_str(&format!(
                 "; the cheapest price anyone can actually pay right now is {:.2} {currency} with \
@@ -1639,29 +1708,38 @@ fn dedupe_itineraries(rows: &mut Vec<Flight>, notes: &mut Vec<String>, currency:
             continue;
         };
         // Sorted by price, so the earlier row is the cheaper one. It only
-        // loses its place if the later one can actually be booked.
-        let (winner, loser) = match (
-            rows[*kept].price_status.is_bookable(),
-            rows[index].price_status.is_bookable(),
-        ) {
-            (false, true) => {
-                let previous = *kept;
-                *kept = index;
-                (index, previous)
-            }
-            _ => (*kept, index),
+        // loses its place to a copy of higher standing.
+        let (winner, loser) = if rows[index].price_status.standing() > rows[*kept].price_status.standing() {
+            let previous = *kept;
+            *kept = index;
+            (index, previous)
+        } else {
+            (*kept, index)
         };
-        if rows[winner].price_status.is_bookable() && !rows[loser].price_status.is_bookable() {
+        if rows[winner].price_status.standing() > rows[loser].price_status.standing() {
+            let article = |status: PriceStatus| match status {
+                PriceStatus::Approximate | PriceStatus::Unconfirmed => "an",
+                PriceStatus::Bookable | PriceStatus::Live => "a",
+            };
+            let kept_for = if rows[winner].price_status.is_bookable() {
+                "the price that can be paid"
+            } else {
+                "the firmer of the two prices"
+            };
             notes.push(format!(
-                "{} is quoted at {:.2} {currency} by {} as an approximate fare and {:.2} \
-                 {currency} by {} as a bookable one — the same flights, so it is listed once at \
-                 the price that can be paid; mention the cheaper quote only as a reason to check \
+                "{} is quoted at {:.2} {currency} by {} as {} {} fare and {:.2} \
+                 {currency} by {} as {} {} one — the same flights, so it is listed once at \
+                 {kept_for}; mention the cheaper quote only as a reason to check \
                  the airline directly",
                 rows[winner].airline,
                 rows[loser].price,
                 provider(rows[loser].source),
+                article(rows[loser].price_status),
+                rows[loser].price_status.word(),
                 rows[winner].price,
                 provider(rows[winner].source),
+                article(rows[winner].price_status),
+                rows[winner].price_status.word(),
             ));
         }
         drop_at.push(loser);
@@ -1807,6 +1885,7 @@ fn provider(source: Source) -> &'static str {
     match source {
         Source::Duffel => "Duffel",
         Source::Ignav => "Ignav",
+        Source::Nuitee => "Nuitee",
     }
 }
 
@@ -1976,6 +2055,66 @@ mod tests {
         let b = flight("b", 120.0, "EUR", Some(200));
         let notes = rank(vec![a, b]).unwrap().notes;
         assert!(!notes.iter().any(|n| n.contains("bag")), "got: {notes:?}");
+    }
+
+    #[test]
+    fn a_live_price_is_not_a_bookable_one() {
+        assert!(!PriceStatus::Live.is_bookable());
+        assert!(PriceStatus::Bookable.standing() > PriceStatus::Live.standing());
+        assert!(PriceStatus::Live.standing() > PriceStatus::Approximate.standing());
+        assert!(PriceStatus::Approximate.standing() > PriceStatus::Unconfirmed.standing());
+    }
+
+    fn live(id: &str, price: f64) -> Flight {
+        let mut f = flight(id, price, "EUR", Some(300));
+        f.source = Source::Nuitee;
+        f.price_status = PriceStatus::Live;
+        f
+    }
+
+    #[test]
+    fn of_two_copies_of_a_journey_the_one_of_higher_standing_is_kept() {
+        // The same flights from Ignav at 90 and from Nuitee at 100: the
+        // live one stays, at 100, and a note names the cheaper quote.
+        let cheap = with_leg(approximate("i", 90.0), &["HV5955"], "2026-09-15T16:50:00");
+        let firmer = with_leg(live("n", 100.0), &["HV5955"], "2026-09-15T16:50:00");
+        let ranked = rank(vec![cheap, firmer]).unwrap();
+        let all = ranked.picks.all();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].source, Source::Nuitee);
+        let note = ranked.notes.iter().find(|n| n.contains("90.00")).expect("a note on the cheaper quote");
+        assert!(note.contains("an approximate fare") && note.contains("a live one"), "{note}");
+        assert!(!note.contains("can be paid"), "neither copy is payable: {note}");
+    }
+
+    #[test]
+    fn a_bookable_copy_outlasts_a_cheaper_live_one() {
+        let cheap = with_leg(live("n", 90.0), &["KL1693"], "2026-09-15T10:00:00");
+        let sure = with_leg(flight("d", 100.0, "EUR", Some(300)), &["KL1693"], "2026-09-15T10:00:00");
+        let ranked = rank(vec![cheap, sure]).unwrap();
+        let all = ranked.picks.all();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].source, Source::Duffel);
+        assert!(ranked.notes.iter().any(|n| n.contains("a live fare") && n.contains("can be paid")), "{:?}", ranked.notes);
+    }
+
+    #[test]
+    fn a_live_fare_under_a_bookable_one_is_called_out_as_an_approximate_one_is() {
+        let cheap = with_leg(live("n", 80.0), &["HV1"], "2026-09-15T08:00:00");
+        let sure = with_leg(flight("d", 120.0, "EUR", Some(310)), &["KL2"], "2026-09-15T09:00:00");
+        let ranked = rank(vec![cheap, sure]).unwrap();
+        let note = ranked.notes.iter().find(|n| n.contains("live Nuitee price")).expect("a note on the live price");
+        assert!(note.contains("from 80.00 EUR") && note.contains("120.00"), "{note}");
+    }
+
+    #[test]
+    fn the_set_of_providers_names_the_ones_it_has() {
+        assert!(!Providers::default().any());
+        assert_eq!(Providers::default().names(), "");
+        let nuitee = crate::tools::nuitee::NuiteeClient::new(reqwest::Client::new(), "k".into(), "http://x".into());
+        let only = Providers { nuitee: Some(&nuitee), ..Providers::default() };
+        assert!(only.any());
+        assert_eq!(only.names(), "nuitee");
     }
 
     fn approximate(id: &str, price: f64) -> Flight {

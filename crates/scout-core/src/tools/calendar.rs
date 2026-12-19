@@ -171,6 +171,7 @@ mod tests {
             price_status: match source {
                 Source::Duffel => PriceStatus::Bookable,
                 Source::Ignav => PriceStatus::Approximate,
+                Source::Nuitee => PriceStatus::Live,
             },
             self_transfer: false,
             airline: "KLM".to_string(),

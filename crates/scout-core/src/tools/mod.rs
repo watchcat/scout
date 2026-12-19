@@ -10,6 +10,7 @@ pub mod esim;
 pub mod fare_watch;
 pub mod fetch;
 pub mod ignav;
+pub mod nuitee;
 pub mod kagi;
 pub mod marktplaats;
 pub mod memory;

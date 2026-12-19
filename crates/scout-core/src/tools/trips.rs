@@ -916,7 +916,7 @@ impl Tool for FinaliseTripTool {
                 if !self.budget.claim_one() {
                     return (segment, chosen, Vec::new());
                 }
-                let offers = merged_search(self.duffel.as_ref(), self.ignav.as_ref(), &day).await;
+                let offers = merged_search(self.providers(), &day).await;
                 let offers = offers.unwrap_or_else(|e| {
                     tracing::warn!(
                         error = %e,
@@ -1123,6 +1123,10 @@ impl Tool for FinaliseTripTool {
 }
 
 impl FinaliseTripTool {
+    fn providers(&self) -> crate::tools::duffel::Providers<'_> {
+        crate::tools::duffel::Providers { duffel: self.duffel.as_ref(), ignav: self.ignav.as_ref(), nuitee: None }
+    }
+
     /// Where a matched offer can actually be bought. Ignav resolves its own
     /// ids to sellers; a Duffel offer has nowhere to send anyone while Duffel
     /// Links is disabled, so it comes back empty and the reply says to book
@@ -1479,6 +1483,7 @@ fn candidate_from(flight: &Flight) -> NewCandidate {
             match flight.source {
                 Source::Duffel => "duffel",
                 Source::Ignav => "ignav",
+                Source::Nuitee => "nuitee",
             }
             .to_string(),
         ),

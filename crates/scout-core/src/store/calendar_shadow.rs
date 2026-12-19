@@ -116,7 +116,7 @@ mod tests {
             store.conn().execute_batch("DROP TABLE flight_calendar_shadow; DROP SEQUENCE flight_calendar_shadow_id_seq; UPDATE schema_version SET version = 32").unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 34);
+        assert_eq!(store.schema_version().unwrap(), 35);
         store.record_calendar_shadow(&row()).unwrap();
         assert_eq!(store.calendar_shadows().unwrap(), vec![row()]);
     }

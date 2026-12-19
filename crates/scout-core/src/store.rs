@@ -14,6 +14,8 @@ pub use calendar_shadow::CalendarShadowRow;
 mod model_answers;
 pub use model_answers::StoredAnswer;
 mod shared_threads;
+mod fare_watches;
+pub use fare_watches::{FareCheck, FareWatch, FareWatchStarted, NewFareWatch};
 pub use shared_threads::SharedThreadRow;
 
 /// How many times a mirrored message is retried before it is left alone.
@@ -116,6 +118,50 @@ CREATE TABLE IF NOT EXISTS price_watches (
     expires_at        TIMESTAMP NOT NULL,
     ended_at          TIMESTAMP,
     ended_why         TEXT
+);
+-- A fare somebody asked to be told about. A price watch with a route
+-- where the address would be: see `price_watches` for the columns the two
+-- share. Its ids come from the same sequence, so one id names one watch
+-- of either kind. `depart_from` and `depart_to` are equal for exact
+-- dates. `target` NULL is a drop watch. `range_provider` is who reads it
+-- each day, and never changes: two providers price one route differently,
+-- and a fare is only ever set against an earlier one from the same.
+-- `offered_*` is the other-dates message, sent once in a watch's life.
+CREATE TABLE IF NOT EXISTS fare_watches (
+    id                BIGINT PRIMARY KEY DEFAULT nextval('price_watches_id_seq'),
+    account_id        BIGINT NOT NULL,
+    channel           TEXT NOT NULL,
+    address           TEXT NOT NULL,
+    origin            TEXT NOT NULL,
+    destination       TEXT NOT NULL,
+    depart_from       DATE NOT NULL,
+    depart_to         DATE NOT NULL,
+    return_date       DATE,
+    stay_days         BIGINT,
+    adults            BIGINT NOT NULL,
+    cabin_class       TEXT,
+    max_connections   BIGINT,
+    currency          TEXT NOT NULL,
+    target            DOUBLE,
+    first_price       DOUBLE NOT NULL,
+    last_price        DOUBLE NOT NULL,
+    lowest_price      DOUBLE NOT NULL,
+    lowest_on         DATE,
+    range_provider    TEXT NOT NULL,
+    confirmed_price   DOUBLE,
+    confirmed_by      TEXT,
+    offered_at        TIMESTAMP,
+    offered_on        DATE,
+    offered_price     DOUBLE,
+    last_checked_at   TIMESTAMP NOT NULL,
+    last_read_at      TIMESTAMP NOT NULL,
+    unreadable_streak BIGINT NOT NULL DEFAULT 0,
+    unreached_since   TIMESTAMP,
+    created_at        TIMESTAMP NOT NULL,
+    expires_at        TIMESTAMP NOT NULL,
+    ended_at          TIMESTAMP,
+    ended_why         TEXT,
+    market            TEXT
 );
 CREATE TABLE IF NOT EXISTS user_facts (
     account_id BIGINT NOT NULL,
@@ -1733,6 +1779,47 @@ CREATE TABLE IF NOT EXISTS price_watches (
 );
 "#;
 
+/// Fare watches. A new table and nothing else, as `STEP_PRICE_WATCHES`
+/// was; the sequence is that table's, and is there by then.
+const STEP_35_FARE_WATCHES: &str = r#"
+CREATE TABLE IF NOT EXISTS fare_watches (
+    id                BIGINT PRIMARY KEY DEFAULT nextval('price_watches_id_seq'),
+    account_id        BIGINT NOT NULL,
+    channel           TEXT NOT NULL,
+    address           TEXT NOT NULL,
+    origin            TEXT NOT NULL,
+    destination       TEXT NOT NULL,
+    depart_from       DATE NOT NULL,
+    depart_to         DATE NOT NULL,
+    return_date       DATE,
+    stay_days         BIGINT,
+    adults            BIGINT NOT NULL,
+    cabin_class       TEXT,
+    max_connections   BIGINT,
+    currency          TEXT NOT NULL,
+    target            DOUBLE,
+    first_price       DOUBLE NOT NULL,
+    last_price        DOUBLE NOT NULL,
+    lowest_price      DOUBLE NOT NULL,
+    lowest_on         DATE,
+    range_provider    TEXT NOT NULL,
+    confirmed_price   DOUBLE,
+    confirmed_by      TEXT,
+    offered_at        TIMESTAMP,
+    offered_on        DATE,
+    offered_price     DOUBLE,
+    last_checked_at   TIMESTAMP NOT NULL,
+    last_read_at      TIMESTAMP NOT NULL,
+    unreadable_streak BIGINT NOT NULL DEFAULT 0,
+    unreached_since   TIMESTAMP,
+    created_at        TIMESTAMP NOT NULL,
+    expires_at        TIMESTAMP NOT NULL,
+    ended_at          TIMESTAMP,
+    ended_why         TEXT,
+    market            TEXT
+);
+"#;
+
 /// A stay now waits for the arrival on its check-in day; every trip is
 /// put in that order once, since positions otherwise change only when the
 /// trip does.
@@ -2030,6 +2117,7 @@ fn steps() -> Vec<(i64, Step)> {
         (32, Step::Sql(STEP_32_CHOICE_URL)),
         (33, Step::Sql(STEP_33_CALENDAR_SHADOW)),
         (34, Step::Sql(STEP_34_SHARED_THREADS)),
+        (35, Step::Sql(STEP_35_FARE_WATCHES)),
     ]
 }
 
@@ -2308,7 +2396,9 @@ fn is_empty_account(conn: &Connection, account_id: i64) -> Result<bool> {
     // pruned: its account is still the one that was told how it ended.
     let watches: i64 =
         conn.query_row("SELECT count(*) FROM price_watches WHERE account_id = ?", params![account_id], |r| r.get(0))?;
-    Ok(held + watches == 0)
+    let fares: i64 =
+        conn.query_row("SELECT count(*) FROM fare_watches WHERE account_id = ?", params![account_id], |r| r.get(0))?;
+    Ok(held + watches + fares == 0)
 }
 
 /// Moves everything `absorbed` can prove or be reached by onto `survivor`,
@@ -2852,6 +2942,12 @@ impl Store {
     /// the table it is written into, because `/stat` reads it back by name
     /// and a typo on either side would silently report zero.
     pub const FLIGHT_SEARCH: &'static str = "flight_search";
+
+    /// `request_log.kind` for one billed request a fare watch made: its
+    /// daily reading, or a search that confirms one. Apart from
+    /// [`FLIGHT_SEARCH`], so `/stat` can say what watching costs beside
+    /// what searching does.
+    pub const FARE_WATCH: &'static str = "fare_watch";
 
     pub fn log_request(&self, account_id: i64, kind: &str) -> Result<()> {
         let conn = self.conn();
@@ -8242,7 +8338,7 @@ CREATE TABLE segment_candidates (
     #[test]
     fn a_fresh_database_has_somewhere_to_put_login_tokens() {
         let (s, _d) = test_store();
-        assert_eq!(s.schema_version().unwrap(), 34);
+        assert_eq!(s.schema_version().unwrap(), 35);
         // A fresh database is built by MIGRATIONS and a migrated one by
         // steps(); this fails if only one of the two learned about the table.
         s.issue_login_token("hash-x", "a@example.com", None, 900).unwrap();
@@ -8370,7 +8466,7 @@ CREATE TABLE segment_candidates (
         // it.
         let (_dir, path) = legacy_db();
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 34);
+        assert_eq!(store.schema_version().unwrap(), 35);
         store.issue_login_token("hash-migrated", "m@example.com", None, 900).unwrap();
         assert_eq!(
             store.consume_login_token("hash-migrated").unwrap(),
@@ -9339,7 +9435,8 @@ CREATE TABLE segment_candidates (
             .expect("the step that adds the table is in the list");
         let version = steps()[at - 1].0;
         conn.execute_batch(&format!(
-            "DROP TABLE price_watches;
+            "DROP TABLE fare_watches;
+             DROP TABLE price_watches;
              DROP SEQUENCE price_watches_id_seq;
              CREATE TABLE IF NOT EXISTS schema_version (version BIGINT NOT NULL);
              DELETE FROM schema_version;
@@ -9371,6 +9468,87 @@ CREATE TABLE segment_candidates (
         let built = shape(&conn, "price_watches");
         assert_eq!(shape(&fresh.conn(), "price_watches"), built);
         assert_eq!(built.len(), 19, "or two tables that are not there would agree");
+    }
+
+    /// A fare watch to start: AMS–LIS, out 12 May 2027 and back the 16th,
+    /// told at 120 euros and read at 158.
+    fn new_fare_watch(account_id: i64, now: chrono::NaiveDateTime) -> NewFareWatch<'static> {
+        let day = |d: u32| chrono::NaiveDate::from_ymd_opt(2027, 5, d).unwrap();
+        NewFareWatch {
+            account_id,
+            channel: "telegram",
+            address: "4242",
+            origin: "AMS",
+            destination: "LIS",
+            depart_from: day(12),
+            depart_to: day(12),
+            return_date: Some(day(16)),
+            stay_days: None,
+            adults: 2,
+            cabin_class: None,
+            max_connections: None,
+            currency: "EUR",
+            target: Some(120.0),
+            price: 158.0,
+            lowest_on: None,
+            range_provider: "ignav",
+            market: Some("NL"),
+            now,
+            expires_at: now + chrono::Duration::days(60),
+        }
+    }
+
+    #[test]
+    fn the_step_that_adds_fare_watches_builds_the_table_a_fresh_database_has() {
+        // As for price watches: the step by itself, on a database that has
+        // seen nothing but the sequence the step before it left.
+        let (fresh, _d1) = test_store();
+        let dir = TempDir::new().unwrap();
+        let conn = Connection::open(dir.path().join("step.duckdb")).unwrap();
+        conn.execute_batch(STEP_PRICE_WATCHES).unwrap();
+        conn.execute_batch(STEP_35_FARE_WATCHES).unwrap();
+        let built = shape(&conn, "fare_watches");
+        assert_eq!(shape(&fresh.conn(), "fare_watches"), built);
+        assert_eq!(built.len(), 34, "or two tables that are not there would agree");
+    }
+
+    #[test]
+    fn a_database_from_before_fare_watches_keeps_its_rows_and_takes_a_fare_watch() {
+        // What a deploy of this step does to the database it meets: one
+        // with a price watch running and no table for fares.
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("before-fares.duckdb");
+        let now = watch_clock();
+        let kept = {
+            let s = Store::open(&path).unwrap();
+            let kept = started(&s, &new_watch(1, "https://shop.example/p/widget", now));
+            s.conn()
+                .execute_batch("DROP TABLE fare_watches; DELETE FROM schema_version; INSERT INTO schema_version VALUES (34);")
+                .unwrap();
+            kept
+        };
+
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 35);
+        assert_eq!(s.live_watches(1).unwrap(), vec![kept.clone()], "the price watch is as it was");
+        let fare = match s.start_fare_watch(&new_fare_watch(1, now), 10, 5).unwrap() {
+            FareWatchStarted::Started(fare) => fare,
+            other => panic!("the fare watch did not start: {other:?}"),
+        };
+        assert!(fare.id > kept.id, "the sequence went on from where the price watches left it");
+    }
+
+    #[test]
+    fn an_account_with_a_fare_watch_holds_something_and_is_not_merged_away() {
+        let (s, _d) = test_store();
+        let other = s.account_for_identity("telegram", "11").unwrap();
+        // Something of its own, so that it is the one to survive a merge:
+        // what is asked is whether the watcher can be absorbed into it.
+        s.log_request(other, "text").unwrap();
+        let watcher = s.account_for_identity("email", "b@example.com").unwrap();
+        s.start_fare_watch(&new_fare_watch(watcher, watch_clock()), 10, 5).unwrap();
+        assert_eq!(s.link_identity(other, "email", "b@example.com").unwrap(), LinkOutcome::TakenByAnother);
+        assert_eq!(s.live_fare_watches(watcher).unwrap().len(), 1);
     }
 
     #[test]
@@ -10251,6 +10429,7 @@ CREATE TABLE trips (
         conn.execute_batch(MIGRATIONS).unwrap();
         conn.execute_batch(
             "DROP TABLE shop_delivery;
+             DROP TABLE fare_watches;
              DROP TABLE price_watches;
              DROP SEQUENCE price_watches_id_seq;
              CREATE TABLE IF NOT EXISTS schema_version (version BIGINT NOT NULL);
@@ -10288,7 +10467,7 @@ CREATE TABLE trips (
 
         let s = Store::open(&path).unwrap();
 
-        assert_eq!(s.schema_version().unwrap(), 34);
+        assert_eq!(s.schema_version().unwrap(), 35);
         assert_eq!(everything_in(&s.conn()), before, "what was there is there, as it was");
         let (fresh, _d) = test_store();
         assert_eq!(shape(&fresh.conn(), "shop_delivery"), shape(&s.conn(), "shop_delivery"));
@@ -10297,12 +10476,12 @@ CREATE TABLE trips (
         // The step is pending, so the database is copied before it runs.
         let taken: Vec<_> = std::fs::read_dir(crate::backup::dir_for(&path)).unwrap().map(|e| e.unwrap().path()).collect();
         assert_eq!(taken.len(), 1, "one backup: {taken:?}");
-        assert!(taken[0].file_name().unwrap().to_str().unwrap().contains("migration-v34"), "{taken:?}");
+        assert!(taken[0].file_name().unwrap().to_str().unwrap().contains("migration-v35"), "{taken:?}");
         assert_eq!(everything_in(&Connection::open(&taken[0]).unwrap()), before, "and the copy holds the data");
         // A second start has nothing left to do.
         drop(s);
         let again = Store::open(&path).unwrap();
-        assert_eq!(again.schema_version().unwrap(), 34);
+        assert_eq!(again.schema_version().unwrap(), 35);
         assert_eq!(everything_in(&again.conn()), before);
     }
 
@@ -11129,7 +11308,7 @@ CREATE TABLE trips (
             .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 34);
+        assert_eq!(store.schema_version().unwrap(), 35);
         let trip = store.find_trip(1, "Lisbon").unwrap().unwrap();
         assert_eq!(trip.items.len(), 2);
         assert_eq!((trip.items[0].position, trip.items[0].date.as_str(), trip.items[0].kind.as_str()), (1, "2026-10-12", "flight"));
@@ -12069,7 +12248,7 @@ CREATE TABLE conversations (
     fn a_database_at_version_six_with_threads_in_it_grows_the_columns_and_keeps_its_rows() {
         let (_dir, db) = version_six_db_with_a_thread();
         let s = Store::open(&db).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 34, "the migration did not reach the latest step");
+        assert_eq!(s.schema_version().unwrap(), 35, "the migration did not reach the latest step");
         let conn = s.conn();
         assert!(has_column(&conn, "conversations", "title"));
         assert!(has_column(&conn, "conversations", "pinned"));
@@ -12110,7 +12289,7 @@ CREATE TABLE conversations (
             conn.execute_batch("UPDATE schema_version SET version = 7").unwrap();
         }
         let s = Store::open(&db).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 34);
+        assert_eq!(s.schema_version().unwrap(), 35);
         let conn = s.conn();
         assert!(
             conn.execute_batch(
@@ -12210,7 +12389,7 @@ CREATE TABLE conversations (
         // updated the table: the pod crash-looped on this step.
         let (_dir, path) = version_eighteen_db_with_an_item();
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 34);
+        assert_eq!(s.schema_version().unwrap(), 35);
         let trip = s.list_trips(1).unwrap().remove(0);
         assert_eq!((trip.items[0].lat, trip.items[0].geocode_tried), (None, false));
         s.set_item_coords(trip.items[0].id, None).unwrap();
@@ -12247,7 +12426,7 @@ CREATE TABLE conversations (
     fn step_20_runs_on_a_database_that_has_items_in_it_and_matches_a_fresh_one() {
         let (_dir, path) = version_nineteen_db_with_an_item();
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 34);
+        assert_eq!(s.schema_version().unwrap(), 35);
         let item = &s.list_trips(1).unwrap()[0].items[0];
         assert_eq!((item.warning.as_deref(), item.checking), (None, false));
         let (fresh, _d) = test_store();
@@ -12972,7 +13151,7 @@ CREATE TABLE conversations (
     fn step_21_runs_on_a_database_with_trips_in_it_and_matches_a_fresh_one() {
         let (_dir, path) = version_twenty_db_with_an_item();
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 34);
+        assert_eq!(s.schema_version().unwrap(), 35);
         let trip = &s.list_trips(1).unwrap()[0];
         assert_eq!(trip.items[0].added, None, "an item from before sharing has no author");
         let (fresh, _d) = test_store();
@@ -13010,7 +13189,7 @@ CREATE TABLE conversations (
     fn step_22_runs_on_a_database_with_mail_in_it_and_matches_a_fresh_one() {
         let (_dir, path) = version_twenty_one_db();
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 34);
+        assert_eq!(s.schema_version().unwrap(), 35);
         let (fresh, _d) = test_store();
         // Not `mail_forwards`: `Store::open` runs `MIGRATIONS` before the
         // steps, so the table is there whatever step 22 says, and comparing
@@ -13604,7 +13783,7 @@ CREATE TABLE messages (
             .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 34);
+        assert_eq!(store.schema_version().unwrap(), 35);
         assert!(!store.debug_of(1).unwrap(), "backfilled to off");
         let run_id: Option<i64> = store
             .conn()
@@ -13768,7 +13947,7 @@ CREATE TABLE messages (
             conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version BIGINT NOT NULL); DELETE FROM schema_version; INSERT INTO schema_version VALUES (15); INSERT INTO accounts (id) VALUES (1);").unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 34);
+        assert_eq!(store.schema_version().unwrap(), 35);
         assert_eq!(store.handle_of(1).unwrap(), None);
         // Written through the step-16 tables, read through the same code
         // that reads a fresh database: drift between the two DDLs shows here.
@@ -13813,7 +13992,7 @@ CREATE TABLE messages (
         // and a broken step would pass the whole suite.
         let (_dir, path) = version_sixteen_db();
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 34);
+        assert_eq!(store.schema_version().unwrap(), 35);
         let m = mail(&store, 1, "re_1");
         let id = store
             .insert_arrival(1, m, &NewArrival {
@@ -13889,7 +14068,7 @@ CREATE TABLE messages (
         // For the DDLs agreeing, see the test above.
         let (_dir, path) = version_seventeen_db();
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 34);
+        assert_eq!(store.schema_version().unwrap(), 35);
         let part = mail_part("att_1", Some("inline"), None);
         let m = store
             .insert_mail(1, "re_1", "hotel@example.com", None, None, None, false, std::slice::from_ref(&part))

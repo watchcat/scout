@@ -14,6 +14,8 @@ mod shops;
 mod specialist;
 mod store;
 mod tools;
+mod fare_watch;
+mod fare_watch_pass;
 mod watch;
 
 pub mod backup;

@@ -161,6 +161,12 @@ pub struct Metrics {
     watches_live: AtomicU64,
     watch_checks: Counter,
     watches_ended: Counter,
+    fare_watch_requests: Counter,
+    fare_watches_live: AtomicU64,
+    fare_watch_checks: Counter,
+    fare_watches_ended: Counter,
+    fare_watch_unconfirmed: Counter,
+    fare_watch_offers: Counter,
     outbox_given_up: Counter,
     provider_errors: Counter,
     provider_retries: Counter,
@@ -197,6 +203,12 @@ impl Default for Metrics {
             watches_live: AtomicU64::new(0),
             watch_checks: Counter::new(&["outcome"]),
             watches_ended: Counter::new(&["why"]),
+            fare_watch_requests: Counter::new(&["outcome"]),
+            fare_watches_live: AtomicU64::new(0),
+            fare_watch_checks: Counter::new(&["outcome"]),
+            fare_watches_ended: Counter::new(&["why"]),
+            fare_watch_unconfirmed: Counter::new(&[]),
+            fare_watch_offers: Counter::new(&[]),
             outbox_given_up: Counter::new(&["kind"]),
             provider_errors: Counter::new(&["provider", "kind"]),
             provider_retries: Counter::new(&["provider"]),
@@ -269,6 +281,42 @@ impl Metrics {
     /// good guesses.
     pub fn watch_ended(&self, why: &str) {
         self.watches_ended.add(&[why]);
+    }
+
+    /// A request for a fare watch, by what came of it: `started`, or the
+    /// word `fare_watch_pass::start` gives for what stopped it.
+    pub fn fare_watch_asked(&self, outcome: &str) {
+        self.fare_watch_requests.add(&[outcome]);
+    }
+
+    /// How many fare watches are live, as the last pass counted them.
+    pub fn fare_watches_live(&self, live: i64) {
+        self.fare_watches_live.store(u64::try_from(live).unwrap_or(0), Ordering::Relaxed);
+    }
+
+    /// One daily check of a fare watch: a fare was `read`, the provider
+    /// answered and priced nothing (`unreadable`), or the request `failed`.
+    /// No route: which one is one person's business.
+    pub fn fare_watch_checked(&self, outcome: &str) {
+        self.fare_watch_checks.add(&[outcome]);
+    }
+
+    /// A fare watch ended, by why, in the words a price watch ends by.
+    pub fn fare_watch_ended(&self, why: &str) {
+        self.fare_watches_ended.add(&[why]);
+    }
+
+    /// A date the range provider priced under the threshold that the
+    /// exact search did not find there. The number that says whether a
+    /// calendar's estimates can be watched at all.
+    pub fn fare_watch_unconfirmed(&self) {
+        self.fare_watch_unconfirmed.add(&[]);
+    }
+
+    /// An other-dates message was queued: a neighbour of the dates
+    /// watched came under the threshold and confirmed.
+    pub fn fare_watch_offered(&self) {
+        self.fare_watch_offers.add(&[]);
     }
 
     /// A message in the outbox was given up on, its attempts spent: a
@@ -412,6 +460,13 @@ impl Metrics {
         self.watch_checks.render(&mut out, "scout_price_watch_checks_total", "Daily checks of price watches, by how each went: read (a price was read), unreadable (the page was read and gave none, or is gone), refused (the shop refused its reader), failed (the request came to nothing).");
         self.outbox_given_up.render(&mut out, "scout_outbox_given_up_total", "Messages the outbox gave up on, their attempts spent, by kind: watch (a price watch's one message), inbox (a nudge about a booking), turn (a mirrored turn).");
         self.watches_ended.render(&mut out, "scout_price_watches_ended_total", "Price watches ended, by why: hit, unreadable (three checks running read the page and found no price), unreached (a week with no reading at all), expired (sixty days) or stopped by their owner.");
+        self.fare_watch_requests.render(&mut out, "scout_fare_watch_requests_total", "Requests for a fare watch, by what came of them: started, or what stopped it.");
+        header(&mut out, "scout_fare_watches_live", "Fare watches running, everyone's together, as the last hourly pass counted them.", "gauge");
+        out.push_str(&format!("scout_fare_watches_live {}\n", self.fare_watches_live.load(Ordering::Relaxed)));
+        self.fare_watch_checks.render(&mut out, "scout_fare_watch_checks_total", "Daily checks of fare watches, by how each went: read, unreadable (the provider priced nothing) or failed.");
+        self.fare_watches_ended.render(&mut out, "scout_fare_watches_ended_total", "Fare watches ended, by why: hit, unreadable, unreached, expired or stopped by their owner.");
+        self.fare_watch_unconfirmed.render(&mut out, "scout_fare_watch_unconfirmed_total", "Dates a range provider priced under a watch's threshold that the exact search did not confirm.");
+        self.fare_watch_offers.render(&mut out, "scout_fare_watch_offers_total", "Other-dates messages queued: a neighbour of the dates watched was cheap and confirmed.");
         self.provider_errors.render(&mut out, "scout_provider_errors_total", "Requests that failed after their retries: paid APIs as they answered (client includes a not-found), and the model during runs.");
         self.provider_retries.render(&mut out, "scout_provider_retries_total", "Requests to a provider sent again after a 429, a 5xx or a refused connection.");
         self.lock_wait.render(&mut out, "scout_store_lock_wait_seconds", "Time a store call waited for the database's lock.");

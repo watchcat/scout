@@ -266,7 +266,7 @@ fn priced(product: Option<PageProduct>) -> Reading {
 /// that makes the link is taken and the word kept: a dot between a letter
 /// or digit and a letter, which is how a host is written and how "2.0"
 /// and "1.5 kg" are not; the slash a word opens with; an `@` anywhere.
-fn tidy_title(name: &str) -> String {
+pub(crate) fn tidy_title(name: &str) -> String {
     let mut words: Vec<String> = Vec::new();
     for word in name.split_whitespace() {
         let lower = word.to_lowercase();
@@ -442,7 +442,7 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
-    fn not_started(outcome: &'static str, say: String) -> Self {
+    pub(crate) fn not_started(outcome: &'static str, say: String) -> Self {
         Self { started: None, say, outcome }
     }
 }

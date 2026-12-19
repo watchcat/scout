@@ -391,6 +391,42 @@ what searching costs.
   the desk's prompt test holds that nothing a tool returned is a reason
   to start one.
 
+## Changed while it was built
+
+Recorded on 2026-12-19, after the code was written and reviewed.
+
+- **A watch keeps its market.** The row has a `market` column: the
+  two-letter country the fares are asked in, which decides their
+  currency. A run knows it from the traveller's profile; the daily pass
+  has no run, and asking in the provider's default would read a euro
+  watch in dollars and end it as unreadable three days on.
+- **A window is never written back shorter.** It shrinks in what is asked
+  for, not in the row: a window stored as its last day alone would read
+  as exact dates, one way.
+- **A window's hit names its date**, and the row keeps the date that
+  confirmed (`lowest_on`), which is not always the calendar's cheapest.
+- **The pass runs with no provider configured** and asks nobody, so a
+  watch whose provider is gone ends after seven days with a message and
+  is not left live for good.
+- **`watch_fare` may be called three times a request**, counted on calls
+  and not on watches started: a call that starts nothing has still bought
+  a reading.
+- **What a provider would refuse is refused first**: the same airport
+  twice, an unknown cabin, more than two stops, a stay over 60 days, a
+  date more than 360 days out. None of these is asked or billed.
+- **A confirming search is dated by the watch**, not by the return date
+  the calendar echoes back.
+- **The cap of ten holds from both sides**: starting a price watch counts
+  fare watches too.
+- **`/stat` has a "Fare-watch requests" section**, apart from flight
+  searches.
+
+Not done: the injection probe does not cover `watch_fare`, since it
+drives the main agent and the tool is the desk's; a first fare already
+under the target is said with the calendar's figure and names no flight;
+the booking-link lookup for a fare Ignav found is a request that is not
+logged against the account.
+
 ## Open questions
 
 1. Whether Ignav's calendar and its exact search agree often enough.

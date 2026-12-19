@@ -891,19 +891,24 @@ impl Core {
     const FARE_PASS_BUDGET: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
     /// Reads again every fare watch that is due; see
-    /// `fare_watch_pass::check_due`. No model is asked anything. With no
-    /// range provider configured there is no pass, and a watch started
-    /// when there was one waits: it is neither read nor ended here.
+    /// `fare_watch_pass::check_due`. No model is asked anything.
     async fn check_fare_watches(&self) -> anyhow::Result<crate::watch::Pass> {
-        let Some(pair) = crate::fare_watch_pass::fare_pair(self.deps.ignav.as_ref(), self.deps.duffel.as_ref()) else {
-            return Ok(crate::watch::Pass::default());
-        };
+        use crate::fare_watch_pass::{check_due, fare_pair, FarePair, NoProvider};
+        let pair = fare_pair(self.deps.ignav.as_ref(), self.deps.duffel.as_ref());
         let (store, metrics) = (self.store(), self.deps.metrics);
         let now = chrono::Utc::now().naive_utc();
         // In a task of its own, as the price pass is: a panic in it comes
         // back as an error to log and not through the maintenance loop.
+        // With no provider the pass still runs, and asks nobody: see
+        // `NoProvider` for why a watch must not be left unvisited.
         let pass = tokio::spawn(async move {
-            crate::fare_watch_pass::check_due(&store, metrics, &pair, now, Self::FARE_PASS_BUDGET).await
+            match pair {
+                Some(pair) => check_due(&store, metrics, &pair, now, Self::FARE_PASS_BUDGET).await,
+                None => {
+                    let nobody = FarePair { range: NoProvider, exact: NoProvider };
+                    check_due(&store, metrics, &nobody, now, Self::FARE_PASS_BUDGET).await
+                }
+            }
         })
         .await
         .map_err(|e| anyhow::anyhow!("the fare-watch pass did not finish: {e}"))??;
@@ -1393,6 +1398,96 @@ mod tests {
             .mount(&shop)
             .await;
         shop
+    }
+
+    #[tokio::test]
+    async fn a_fare_watch_due_is_read_by_the_tick_in_its_own_market_and_billed_to_its_account() {
+        // The pass has no run and no profile: the provider client it holds
+        // is nobody's, in Ignav's own market. What it asks in is the
+        // watch's, or a watch begun in euros would be read in dollars and
+        // end three days on, saying its fare could not be read.
+        let depart = (chrono::Utc::now().date_naive() + chrono::Duration::days(40)).format("%Y-%m-%d").to_string();
+        let ignav = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/fares/cheapest-dates"))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({"market": "NL", "origin": "AMS"})))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({"dates": [
+                {"departure_date": depart, "status": "priced",
+                 "price": {"amount": 149.0, "currency": "EUR", "status": "verified"}}
+            ]})))
+            .expect(1)
+            .mount(&ignav)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = Core::start(Config::for_test(dir.path().join("fares.duckdb").to_str().unwrap()), None).unwrap();
+        let store = core.store();
+        let account_id = store.account_for_telegram(4242).unwrap();
+        let then = chrono::Utc::now().naive_utc() - chrono::Duration::hours(21);
+        let day = chrono::NaiveDate::parse_from_str(&depart, "%Y-%m-%d").unwrap();
+        let new = crate::store::NewFareWatch {
+            account_id,
+            channel: "telegram",
+            address: "4242",
+            origin: "AMS",
+            destination: "LIS",
+            depart_from: day,
+            depart_to: day,
+            return_date: None,
+            stay_days: None,
+            adults: 1,
+            cabin_class: None,
+            max_connections: None,
+            currency: "EUR",
+            target: Some(120.0),
+            price: 158.0,
+            lowest_on: None,
+            range_provider: "ignav",
+            market: Some("NL"),
+            now: then,
+            expires_at: then + chrono::Duration::days(30),
+        };
+        let crate::store::FareWatchStarted::Started(watch) = store.start_fare_watch(&new, 10, 5).unwrap() else {
+            panic!("the fare watch did not start")
+        };
+
+        core.deps.ignav =
+            Some(crate::tools::ignav::IgnavClient::new(reqwest::Client::new(), "key".to_string(), ignav.uri()));
+        let pass = core.check_fare_watches().await.unwrap();
+
+        assert_eq!((pass.due, pass.checked, pass.ended), (1, 1, 0));
+        let after = store.fare_watch_for_tests(watch.id).unwrap().unwrap();
+        assert_eq!((after.last_price, after.lowest_price, after.first_price), (149.0, 149.0, 158.0));
+        assert!(after.ended.is_none(), "149 is not 120 or less");
+        assert!(store.pending_mirror("telegram", 10).unwrap().is_empty(), "nothing to say yet");
+        let billed: i64 = store
+            .conn_for_tests()
+            .query_row(
+                "SELECT count(*) FROM request_log WHERE account_id = ? AND kind = ?",
+                duckdb::params![account_id, crate::store::Store::FARE_WATCH],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(billed, 1, "the one calendar request, and no confirming search");
+
+        // With the provider gone the pass still visits the watch, asks
+        // nobody and bills nothing: it is counted as a check that read
+        // nothing, which a week of ends with a message. Left unvisited it
+        // would sit live for good.
+        store
+            .conn_for_tests()
+            .execute("UPDATE fare_watches SET last_checked_at = last_checked_at - INTERVAL 21 HOUR", [])
+            .unwrap();
+        core.deps.ignav = None;
+        let orphaned = core.check_fare_watches().await.unwrap();
+        assert_eq!((orphaned.due, orphaned.checked, orphaned.ended), (1, 1, 0));
+        let left = store.fare_watch_for_tests(watch.id).unwrap().unwrap();
+        assert_eq!(left.last_price, 149.0, "no price is moved by a check that read none");
+        assert!(left.unreached_since.is_some(), "and the week's clock is running");
+        let billed_after: i64 = store
+            .conn_for_tests()
+            .query_row("SELECT count(*) FROM request_log WHERE kind = 'fare_watch'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(billed_after, 1, "nobody was asked, so nothing more was billed");
     }
 
     #[tokio::test]

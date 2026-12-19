@@ -83,6 +83,24 @@ fn flight_section(
     caller: i64,
     names: &BTreeMap<i64, String>,
 ) -> String {
+    billed_section("Flight searches", flights, caller, names)
+}
+
+/// What fare watches asked of the providers: a daily reading each, and a
+/// search to confirm a cheap one. Apart from flight searches because
+/// nobody typed these; they are what watching costs. Left out when there
+/// are none, as that section is.
+pub fn fare_watch_section(requests: &BTreeMap<i64, i64>, caller: i64, names: &BTreeMap<i64, String>) -> String {
+    billed_section("Fare-watch requests", requests, caller, names)
+}
+
+/// One count per user under a heading with their total.
+fn billed_section(
+    heading: &str,
+    flights: &BTreeMap<i64, i64>,
+    caller: i64,
+    names: &BTreeMap<i64, String>,
+) -> String {
     let mut users: Vec<(i64, i64)> = flights.iter().map(|(u, c)| (*u, *c)).filter(|(_, c)| *c > 0).collect();
     if users.is_empty() {
         return String::new();
@@ -90,7 +108,7 @@ fn flight_section(
     users.sort_by_key(|(user, count)| (std::cmp::Reverse(*count), *user));
 
     let total: i64 = users.iter().map(|(_, c)| c).sum();
-    let mut out = format!("\n\nFlight searches: {total}\n");
+    let mut out = format!("\n\n{heading}: {total}\n");
     for (user, count) in users {
         out.push_str(&format!(
             "{:<NAME_WIDTH$}  {user:>10}  {count:>4}\n",
@@ -247,6 +265,15 @@ mod flight_tests {
         let alice = out.find("Alice (you)").expect("caller labelled");
         let bob = out.find("Bob").expect("other user listed");
         assert!(alice < bob, "busiest user should come first, got:\n{out}");
+    }
+
+    #[test]
+    fn fare_watch_requests_are_listed_apart_and_left_out_when_there_are_none() {
+        let names = BTreeMap::from([(7, "Ada".to_string())]);
+        assert_eq!(fare_watch_section(&BTreeMap::new(), 7, &names), "");
+        let said = fare_watch_section(&BTreeMap::from([(7, 12), (9, 0)]), 7, &names);
+        assert!(said.starts_with("\n\nFare-watch requests: 12\n"), "got: {said}");
+        assert_eq!(said.lines().count(), 4, "the heading and one user, none for the zero: {said}");
     }
 
     #[test]
@@ -497,6 +524,8 @@ pub async fn report(core: &crate::core::Core, telegram_id: i64, arg: &str) -> St
 
     let store = core.store();
     let data = crate::core::blocking(move || {
+        // The caller's own unless they are an admin, as every figure here.
+        let watched = if admin { store.fare_watch_requests_all(&cutoff)? } else { store.fare_watch_requests_for(&cutoff, account_id)? };
         let (rows, flights, tokens) = if admin {
             (store.usage_stats_all(&cutoff)?, store.flight_searches_all(&cutoff)?, store.model_tokens_all(&cutoff)?)
         } else {
@@ -506,13 +535,14 @@ pub async fn report(core: &crate::core::Core, telegram_id: i64, arg: &str) -> St
                 store.model_tokens_for(&cutoff, account_id)?,
             )
         };
-        Ok((rows, store.display_names()?, flights, tokens))
+        Ok((rows, store.display_names()?, flights, tokens, watched))
     })
     .await;
 
     match data {
-        Ok((rows, names, flights, tokens)) => {
+        Ok((rows, names, flights, tokens, watched)) => {
             let mut out = format_stats_with_tokens(&rows, days, today, account_id, &names, &flights, &tokens);
+            out.push_str(&fare_watch_section(&watched, account_id, &names));
             if admin {
                 out.push_str(&backup_line(core));
             }

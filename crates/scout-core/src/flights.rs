@@ -298,7 +298,8 @@ pub fn ask_flights(
         name: "ask_flights",
         description: "Scout's flight and trip desk, the only one that can read or change \
                       a trip. Send it every question about flights, fares, airport codes, \
-                      booking a flight, and every question about a trip: what it holds and \
+                      booking a flight, being told when a fare is cheap or comes down, \
+                      and every question about a trip: what it holds and \
                       on which days, and adding, changing or removing anything on it - an \
                       activity, a shop, a stay, a note or map link, what is booked. It sees nothing \
                       of the conversation, so the brief must be self-contained: route, \

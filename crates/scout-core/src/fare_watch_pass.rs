@@ -14,9 +14,8 @@
 
 use crate::core::blocking;
 use crate::fare_watch::{
-    FareReading, Found, MAX_LIVE_FARES, WORTH_MOVING_AMOUNT, WORTH_MOVING_PERCENT, calendar_span,
-    candidates, dates, decide, read_calendar, route, say_already, say_full, say_full_of_fares,
-    say_watching, stay_of, threshold,
+    FareReading, Found, MAX_LIVE_FARES, calendar_span, candidates, dates, decide, read_calendar, route,
+    say_already, say_full, say_full_of_fares, say_watching, stay_of, threshold, worth_moving,
 };
 use crate::metrics::Metrics;
 use crate::store::{FareCheck, FareWatch, FareWatchStarted, NewFareWatch, Store};
@@ -83,6 +82,50 @@ pub(crate) fn fare_pair(
         range: IgnavRange(ignav.clone()),
         exact: MergedExact { ignav: ignav.clone(), duffel: duffel.cloned() },
     })
+}
+
+/// Both roles for an install that has no fare provider: it is never
+/// asked. A watch's `range_provider` is some provider's name and this
+/// one's is none of them, so the pass reads every watch as one whose
+/// provider is not configured, with no request and no bill, and the week
+/// of that ends it with a message. Without this the pass would not run at
+/// all, and a watch started while there was a provider would sit live for
+/// good: on its owner's list, inside their cap, and never heard of again.
+pub(crate) struct NoProvider;
+
+impl RangeFares for NoProvider {
+    fn name(&self) -> &'static str {
+        "none"
+    }
+
+    fn max_days(&self) -> i64 {
+        0
+    }
+
+    async fn calendar(
+        &self,
+        _watch: &FareQuery,
+        _start: chrono::NaiveDate,
+        _end: chrono::NaiveDate,
+    ) -> Result<Vec<CalendarDay>, String> {
+        Err("no fare provider is configured".to_string())
+    }
+}
+
+impl ExactFares for NoProvider {
+    fn name(&self) -> &'static str {
+        "none"
+    }
+
+    async fn confirm(
+        &self,
+        _watch: &FareQuery,
+        _depart: chrono::NaiveDate,
+        _back: Option<chrono::NaiveDate>,
+        _currency: &str,
+    ) -> Result<Option<Found>, String> {
+        Err("no fare provider is configured".to_string())
+    }
 }
 
 /// Route, party and filters: what both requests need of a watch.
@@ -229,7 +272,14 @@ impl MergedExact {
         }
         let links = self.ignav.booking_links(flight.offer_id.trim()).await.ok()?;
         let url = links.options.into_iter().next().map(|option| option.url)?;
-        reqwest::Url::parse(&url).ok().filter(|parsed| parsed.scheme() == "https").map(|_| url)
+        // The address as the parser wrote it back, never the provider's
+        // own string: that one can carry a line break and a sentence
+        // after it, which a parse forgives and a message would send. One
+        // with a name or a password in it is not a shop's page.
+        reqwest::Url::parse(&url)
+            .ok()
+            .filter(|parsed| parsed.scheme() == "https" && parsed.username().is_empty() && parsed.password().is_none())
+            .map(|parsed| parsed.to_string())
     }
 }
 
@@ -314,6 +364,12 @@ async fn bill(store: &Store, account_id: i64) {
 /// The refusals are answers, not errors: each is a sentence for the person
 /// that says why. An error is a request no watch could be built from, which
 /// is the caller's mistake, or the store's own failure.
+/// The longest stay a window is priced with, and how far ahead any date
+/// of a watch may lie. Airlines sell about a year out; past that a
+/// request is billed and prices nothing.
+const MAX_STAY_DAYS: i64 = 60;
+const MAX_DAYS_AHEAD: i64 = 360;
+
 pub(crate) async fn start<R: RangeFares, E: ExactFares>(
     store: &Store,
     pair: &FarePair<R, E>,
@@ -357,6 +413,31 @@ pub(crate) async fn start<R: RangeFares, E: ExactFares>(
                 ask.depart_from.format("%Y-%m-%d")
             );
         }
+    }
+    if let Some(nights) = ask.stay_days {
+        if !(0..=MAX_STAY_DAYS).contains(&nights) {
+            anyhow::bail!("stay_days must be between 0 and {MAX_STAY_DAYS}, got {nights}");
+        }
+    }
+    // What the providers would refuse, refused here with words the model
+    // can act on: a request that never leaves is not billed, and is not
+    // said to the user as a provider that did not answer.
+    let written = |d: chrono::NaiveDate| d.format("%Y-%m-%d").to_string();
+    FlightQuery {
+        origin: ask.origin.trim().to_string(),
+        destination: ask.destination.trim().to_string(),
+        departure_date: written(ask.depart_from),
+        return_date: ask.return_date.map(written),
+        adults: Some(adults),
+        cabin_class: ask.cabin_class.map(str::to_string),
+        max_connections: ask.max_connections,
+        flex_days: None,
+    }
+    .validate()
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let last_day = ask.return_date.or(ask.depart_to).unwrap_or(ask.depart_from);
+    if (last_day - now.date()).num_days() > MAX_DAYS_AHEAD {
+        anyhow::bail!("fares are sold about a year ahead: no date may be more than {MAX_DAYS_AHEAD} days from today");
     }
     if ask.depart_from <= now.date() {
         return Ok(Answer::not_started("in_the_past", say_past(ask.depart_from)));
@@ -490,6 +571,16 @@ pub(crate) async fn start<R: RangeFares, E: ExactFares>(
                 .to_uppercase()
         }
     };
+    // The provider's own word, and it is written into every sentence about
+    // this watch: three letters, or it is not a currency.
+    if !(currency.len() == 3 && currency.chars().all(|c| c.is_ascii_uppercase())) {
+        return Ok(Answer::not_started(
+            "no_price",
+            "I cannot watch this fare: no fare came back in a currency I can name. \
+             A watch that cannot be checked is not started."
+                .to_string(),
+        ));
+    }
     let (own, neighbours) = match read_calendar(memory.depart_from, memory.depart_to, &currency, &days) {
         FareReading::Price { own, neighbours } => (own, neighbours),
         FareReading::Unreadable(why) | FareReading::Failed(why) => {
@@ -637,16 +728,52 @@ async fn read_one<R: RangeFares>(
 }
 
 /// One candidate's confirming search, billed to the watch's account.
+///
+/// The return is the watch's own and not the calendar's echo of it: the
+/// user's return date for their own departure, the watch's length of stay
+/// after any other. A provider that left the return off a day would
+/// otherwise have a return watch confirmed, and announced, on a one-way
+/// fare.
+///
+/// Guarded as the reading is: given up on after `READ_TIMEOUT`, and a
+/// panic in it caught, so one search cannot hold or end the pass.
 async fn confirm_one<E: ExactFares>(
     store: &Store,
     exact: &E,
     watch: &FareWatch,
     depart: chrono::NaiveDate,
-    back: Option<chrono::NaiveDate>,
 ) -> Result<Option<Found>, String> {
-    let found = exact.confirm(&query_of(watch), depart, back, &watch.currency).await;
+    let back = match watch.return_date {
+        Some(back) if watch.is_exact() && depart == watch.depart_from => Some(back),
+        _ => stay_of(watch).map(|nights| depart + chrono::Duration::days(nights)),
+    };
+    let query = query_of(watch);
+    let search = std::panic::AssertUnwindSafe(async {
+        match tokio::time::timeout(READ_TIMEOUT, exact.confirm(&query, depart, back, &watch.currency)).await {
+            Ok(found) => found,
+            Err(_) => Err(format!("it did not answer in time ({} s)", READ_TIMEOUT.as_secs())),
+        }
+    });
+    let found = match futures::FutureExt::catch_unwind(search).await {
+        Ok(found) => found,
+        Err(_) => {
+            tracing::error!(watch = watch.id, "confirming a fare watch's candidate panicked");
+            Err("confirming it panicked".to_string())
+        }
+    };
     bill(store, watch.account_id).await;
     found
+}
+
+/// Counts a candidate that did not become a message. A search that found
+/// the date dearer, or found nothing, is `unconfirmed`: the number that
+/// says whether a calendar's estimates can be trusted. A search that
+/// failed says nothing about the estimate and is only logged.
+fn not_confirmed(metrics: &Metrics, watch: i64, found: &Result<Option<Found>, String>) {
+    match found {
+        Err(why) => tracing::info!(watch, why, "a fare watch's confirming search failed"),
+        Ok(_) => metrics.fare_watch_unconfirmed(),
+    }
 }
 
 /// The fare read for the user's own dates, where the check read one: what a
@@ -656,16 +783,6 @@ fn own_amount(reading: &FareReading) -> Option<f64> {
         FareReading::Price { own, .. } => Some(own.amount),
         FareReading::Unreadable(_) | FareReading::Failed(_) => None,
     }
-}
-
-/// Whether a confirmed neighbour is worth naming beside the fare read for
-/// the user's own dates. The same rule `fare_watch::candidates` applies to
-/// calendar figures, which stays that file's; the pass applies it again to
-/// the confirmed price, which that check has not seen.
-fn worth_moving(neighbour: f64, own: f64) -> bool {
-    let cents = |a: f64| (a * 100.0).round() as i64;
-    let saved = cents(own) - cents(neighbour);
-    saved >= cents(WORTH_MOVING_AMOUNT) && saved * 100 >= cents(own) * WORTH_MOVING_PERCENT
 }
 
 /// Checks every fare watch that is due at `now`: reads its calendar,
@@ -735,43 +852,42 @@ pub(crate) async fn check_due<R: RangeFares, E: ExactFares>(
             // The user's own dates first; the second entry, where there is
             // one, is the neighbour worth naming beside the hit.
             if let Some(day) = sought.hits.first() {
-                match confirm_one(store, &pair.exact, watch, day.depart, day.back).await {
+                match confirm_one(store, &pair.exact, watch, day.depart).await {
                     Ok(Some(found)) if at_or_under(found.price, limit) => hit = Some(found),
-                    _ => metrics.fare_watch_unconfirmed(),
+                    other => not_confirmed(metrics, id, &other),
                 }
             }
             if let (Some(confirmed), Some(day)) = (hit.as_ref(), sought.hits.get(1)) {
                 // Beside a hit, not instead of one: the search runs only once
                 // the hit is known, and the neighbour is named only when it
                 // confirms cheaper still.
-                match confirm_one(store, &pair.exact, watch, day.depart, day.back).await {
-                    Ok(Some(found)) if found.price < confirmed.price => also = Some(found),
-                    // Found, but at no lower fare: the calendar promised
-                    // nothing that was not there.
-                    Ok(Some(_)) => {}
-                    _ => metrics.fare_watch_unconfirmed(),
+                match confirm_one(store, &pair.exact, watch, day.depart).await {
+                    // Cheaper by enough to move a trip for, as the
+                    // calendar's figure had to be: a cent is not a reason.
+                    Ok(Some(found)) if worth_moving(found.price, confirmed.price) => also = Some(found),
+                    other => not_confirmed(metrics, id, &other),
                 }
             }
             if let (Some(day), Some(own)) = (sought.offer.as_ref(), own_amount(&reading)) {
-                match confirm_one(store, &pair.exact, watch, day.depart, day.back).await {
+                match confirm_one(store, &pair.exact, watch, day.depart).await {
                     Ok(Some(found))
                         if at_or_under(found.price, limit) && worth_moving(found.price, own) =>
                     {
                         offer = Some(found);
                     }
-                    _ => metrics.fare_watch_unconfirmed(),
+                    other => not_confirmed(metrics, id, &other),
                 }
             }
         } else {
             // Every date of a window is the user's own: the cheapest first,
             // and the next when it does not confirm. Two at most.
             for day in sought.hits.iter().take(2) {
-                match confirm_one(store, &pair.exact, watch, day.depart, day.back).await {
+                match confirm_one(store, &pair.exact, watch, day.depart).await {
                     Ok(Some(found)) if at_or_under(found.price, limit) => {
                         hit = Some(found);
                         break;
                     }
-                    _ => metrics.fare_watch_unconfirmed(),
+                    other => not_confirmed(metrics, id, &other),
                 }
             }
         }
@@ -833,7 +949,7 @@ pub(crate) async fn check_due<R: RangeFares, E: ExactFares>(
             Err(error) => tracing::warn!(
                 watch = id,
                 error = %error,
-                "could not write a fare watch's check; it stays due"
+                "could not write a fare watch's check; it was stamped, so the next is in a day"
             ),
         }
     }
@@ -1463,6 +1579,11 @@ mod tests {
             fake.asked(),
             ["calendar", "calendar", "confirm 2027-05-13", "confirm 2027-05-12"].map(str::to_string)
         );
+        // The date that confirmed, on the row and in the message: the
+        // calendar's cheapest was the 13th, and nobody can book that.
+        assert_eq!(row(&store, id).lowest_on, Some(date("2027-05-12")));
+        let said = &store.pending_mirror("telegram", 10).unwrap()[0].body;
+        assert!(said.contains("leaving 12 May, one way is €104.00"), "got: {said}");
     }
 
     #[tokio::test]

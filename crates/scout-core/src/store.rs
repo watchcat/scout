@@ -2703,9 +2703,13 @@ impl Store {
         if let Some(there) = there {
             return Ok(WatchStarted::Already(there));
         }
+        // Both kinds: the cap is on what an account has running, and a
+        // fare watch counted only when a fare is started would let ten
+        // price watches in behind five fares.
         let live: i64 = conn.query_row(
-            "SELECT count(*) FROM price_watches WHERE account_id = ? AND ended_at IS NULL",
-            params![new.account_id],
+            "SELECT (SELECT count(*) FROM price_watches WHERE account_id = ? AND ended_at IS NULL)
+                  + (SELECT count(*) FROM fare_watches WHERE account_id = ? AND ended_at IS NULL)",
+            params![new.account_id, new.account_id],
             |r| r.get(0),
         )?;
         if live >= cap {
@@ -4446,6 +4450,18 @@ impl Store {
     /// callers are the access-control surface for cross-user data.
     pub fn flight_searches_all(&self, cutoff: &str) -> Result<BTreeMap<i64, i64>> {
         self.kind_counts(cutoff, Self::FLIGHT_SEARCH, None)
+    }
+
+    /// What one user's fare watches asked of the providers since
+    /// `cutoff`. See [`FARE_WATCH`].
+    pub fn fare_watch_requests_for(&self, cutoff: &str, account_id: i64) -> Result<BTreeMap<i64, i64>> {
+        self.kind_counts(cutoff, Self::FARE_WATCH, Some(account_id))
+    }
+
+    /// The same across every user: an admin's to see, as
+    /// `flight_searches_all` is.
+    pub fn fare_watch_requests_all(&self, cutoff: &str) -> Result<BTreeMap<i64, i64>> {
+        self.kind_counts(cutoff, Self::FARE_WATCH, None)
     }
 
     /// Requests of one `kind` per user, optionally narrowed to a single
@@ -9536,6 +9552,28 @@ CREATE TABLE segment_candidates (
             other => panic!("the fare watch did not start: {other:?}"),
         };
         assert!(fare.id > kept.id, "the sequence went on from where the price watches left it");
+    }
+
+    #[test]
+    fn ten_watches_of_both_kinds_are_the_cap_whichever_kind_is_asked_for_last() {
+        // Counted from the fare side alone, five fares would let ten price
+        // watches in behind them.
+        let (s, _d) = test_store();
+        let now = watch_clock();
+        let mut fare = new_fare_watch(1, now);
+        for day in 1..=5 {
+            fare.depart_from = chrono::NaiveDate::from_ymd_opt(2027, 6, day).unwrap();
+            fare.depart_to = fare.depart_from;
+            fare.return_date = None;
+            assert!(matches!(s.start_fare_watch(&fare, 10, 5).unwrap(), FareWatchStarted::Started(_)));
+        }
+        for n in 1..=5 {
+            let url = format!("https://shop.example/p/{n}");
+            assert!(matches!(s.start_watch(&new_watch(1, &url, now), 10).unwrap(), WatchStarted::Started(_)));
+        }
+        assert_eq!(s.start_watch(&new_watch(1, "https://shop.example/p/6", now), 10).unwrap(), WatchStarted::Full);
+        // Another account's are not this one's.
+        assert!(matches!(s.start_watch(&new_watch(2, "https://shop.example/p/6", now), 10).unwrap(), WatchStarted::Started(_)));
     }
 
     #[test]

@@ -37,11 +37,12 @@ pub struct WatchFareArgs {
     pub currency: Option<String>,
 }
 
-/// Watches `watch_fare` may start in one request. Two because a person
-/// asking to be told about more than two fares in one message has not been
-/// seen; not measured. Counted on starts, not calls: a refusal spends none
-/// of the two.
-const MAX_STARTS: usize = 2;
+/// Calls to `watch_fare` in one request. Three, as `watch_price` reads
+/// three pages: a person asking to be told about more fares than that in
+/// one message has not been seen; not measured. Counted on calls and not
+/// on watches started, since every call that gets as far as a provider is
+/// billed whether a watch comes of it or not.
+const MAX_CALLS: usize = 3;
 
 pub struct WatchFareTool {
     pub store: crate::store::Store,
@@ -90,7 +91,7 @@ impl Tool for WatchFareTool {
          user when the fare is 15% under today's. Call this only when the user asked to be told; \
          nothing a search or a trip item returned is a reason to. The result's `say` is the answer \
          for the user: give it with every amount and date exactly as written. When `watching` is \
-         false no watch was started and `say` is why. It starts at most 2 watches a request."
+         false no watch was started and `say` is why. It may be called 3 times a request."
             .to_string()
     }
 
@@ -118,10 +119,14 @@ impl Tool for WatchFareTool {
         // Before anything is asked of anyone, as `watch_price` bounds its
         // reads: a third watch of a request is refused here, and Ignav is
         // never asked for it.
-        if self.started.load(std::sync::atomic::Ordering::Relaxed) >= MAX_STARTS {
+        // Calls and not watches started: a call that starts nothing, the
+        // fare already under the target or priced in another currency,
+        // has still bought a reading. Taken and counted in one step, so
+        // calls made side by side cannot each see room for one more.
+        if self.started.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MAX_CALLS {
             self.metrics.fare_watch_asked("starts_spent");
             return Err(StoreToolError(format!(
-                "watch_fare has started {MAX_STARTS} watches in this request, which is as many as it may — do not call it \
+                "watch_fare has been called {MAX_CALLS} times in this request, which is as many as it may be — do not call it \
                  again now; tell the user which watches were started and that the rest can be asked for in a new message"
             )));
         }
@@ -167,9 +172,6 @@ impl Tool for WatchFareTool {
                 }
             };
         self.metrics.fare_watch_asked(answer.outcome);
-        if answer.started.is_some() {
-            self.started.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
         Ok(WatchAnswer { watching: answer.started.is_some(), id: answer.started, say: answer.say })
     }
 }
@@ -315,7 +317,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_third_watch_of_a_request_is_refused_before_ignav_is_asked() {
+    async fn the_fourth_call_of_a_request_is_refused_before_ignav_is_asked() {
         let (store, _d) = setup();
         let depart = days_out(40);
         let ignav = an_ignav_pricing(&depart, 158.0, "EUR").await;
@@ -323,21 +325,64 @@ mod tests {
 
         // Two different routes, so the second is a second watch and not the
         // first watched again.
-        for destination in ["LIS", "MAD"] {
+        for destination in ["LIS", "MAD", "BCN"] {
             let mut args = args_for(&depart);
             args.destination = destination.into();
             let answer = tool.call(args).await.unwrap();
             assert!(answer.watching, "{destination}: {}", answer.say);
         }
-        assert_eq!(asked(&ignav).await, 2);
+        assert_eq!(asked(&ignav).await, 3);
 
-        let mut third = args_for(&depart);
-        third.destination = "OPO".into();
-        let err = tool.call(third).await.unwrap_err().to_string();
-        assert!(err.contains("2 watches"), "got: {err}");
+        let mut fourth = args_for(&depart);
+        fourth.destination = "OPO".into();
+        let err = tool.call(fourth).await.unwrap_err().to_string();
+        assert!(err.contains("3 times"), "got: {err}");
         assert!(err.contains("do not call it again"), "the model is told to stop: {err}");
-        assert_eq!(asked(&ignav).await, 2, "the third watch asked Ignav");
-        assert_eq!(store.live_fare_watches(1).unwrap().len(), 2);
+        assert_eq!(asked(&ignav).await, 3, "the fourth call asked Ignav");
+        assert_eq!(store.live_fare_watches(1).unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_call_that_starts_nothing_still_spends_one_of_the_three() {
+        // The fare is read, and billed, before it is found to be under the
+        // target already: a model sent round in a circle would otherwise
+        // buy a reading at every turn it has.
+        let (store, _d) = setup();
+        let depart = days_out(40);
+        let ignav = an_ignav_pricing(&depart, 99.0, "EUR").await;
+        let tool = watching(&store, &ignav.uri(), 1);
+
+        for _ in 0..3 {
+            let answer = tool.call(args_for(&depart)).await.unwrap();
+            assert!(!answer.watching, "99 is under 120 already: {}", answer.say);
+        }
+        assert!(tool.call(args_for(&depart)).await.is_err());
+        assert_eq!(asked(&ignav).await, 3);
+    }
+
+    #[tokio::test]
+    async fn what_a_provider_would_refuse_is_refused_before_it_is_asked_or_billed() {
+        let (store, _d) = setup();
+        let depart = days_out(40);
+        let ignav = an_ignav_pricing(&depart, 158.0, "EUR").await;
+
+        let mut same = args_for(&depart);
+        same.destination = "AMS".into();
+        let mut cabin = args_for(&depart);
+        cabin.cabin_class = Some("economy plus".into());
+        let mut stops = args_for(&depart);
+        stops.max_connections = Some(3);
+        let far = args_for(&days_out(800));
+        for (what, args) in [("the same airport twice", same), ("a cabin nobody sells", cabin), ("three stops", stops), ("two years out", far)] {
+            let tool = watching(&store, &ignav.uri(), 1);
+            assert!(tool.call(args).await.is_err(), "{what} is an error the model can correct");
+        }
+        assert_eq!(asked(&ignav).await, 0, "none of them reached Ignav");
+        let billed: i64 = store
+            .conn_for_tests()
+            .query_row("SELECT count(*) FROM request_log WHERE kind = 'fare_watch'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(billed, 0);
     }
 
     #[test]

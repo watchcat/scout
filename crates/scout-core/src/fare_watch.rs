@@ -169,7 +169,7 @@ pub(crate) struct Candidates {
     pub offer: Option<DayFare>,
 }
 
-fn worth_moving(neighbour: f64, own: f64) -> bool {
+pub(crate) fn worth_moving(neighbour: f64, own: f64) -> bool {
     let cents = |a: f64| (a * 100.0).round() as i64;
     let saved = cents(own) - cents(neighbour);
     saved >= cents(WORTH_MOVING_AMOUNT) && saved * 100 >= cents(own) * WORTH_MOVING_PERCENT
@@ -223,13 +223,13 @@ pub(crate) fn decide(
     offer: Option<&Found>,
     now: chrono::NaiveDateTime,
 ) -> FareVerdict {
-    // A window shrinks from the front whatever the request came to: the days
-    // gone by are not watched any more. Exact dates never move.
-    let depart_from = if watch.is_exact() {
-        watch.depart_from
-    } else {
-        calendar_span(watch, now.date()).map(|(start, _)| start).unwrap_or(watch.depart_from)
-    };
+    // The dates a watch was asked for are never rewritten. A window does
+    // shrink as its days go by, but in what is asked for (`calendar_span`
+    // clips it to tomorrow), not in the row: a window written back as its
+    // last day alone reads as exact dates, one way, and would be asked,
+    // confirmed and spoken of as that.
+    let depart_from = watch.depart_from;
+    let span = calendar_span(watch, now.date());
     let mut verdict = FareVerdict {
         outcome: crate::watch::READ,
         depart_from,
@@ -260,11 +260,19 @@ pub(crate) fn decide(
             if let Some(found) = hit {
                 verdict.confirmed_price = Some(found.price);
                 verdict.confirmed_by = Some(found.by.to_string());
+                // The date that confirmed, which is not always the
+                // calendar's cheapest: the second candidate can be the one.
+                if !watch.is_exact() {
+                    verdict.lowest_on = Some(found.depart);
+                }
                 verdict.ended = Some((crate::watch::HIT, say_hit(watch, found, also)));
             } else if let Some(found) = offer {
                 verdict.offered = Some((found.depart, found.price, say_offer(watch, own.amount, found)));
             }
         }
+        // No date left to ask for: nothing was asked, so nothing was
+        // found unreadable. The watch ends below, as past its dates.
+        FareReading::Unreadable(_) if span.is_none() => {}
         FareReading::Unreadable(_) => {
             verdict.outcome = crate::watch::UNREADABLE;
             verdict.unreadable_streak = watch.unreadable_streak + 1;
@@ -285,7 +293,10 @@ pub(crate) fn decide(
     // Past its days, or with no departure left to ask for, the watch ends.
     // A hit on the last day is still a hit, so this runs only while the
     // check has ended nothing.
-    if verdict.ended.is_none() && (now >= watch.expires_at || calendar_span(watch, now.date()).is_none()) {
+    if verdict.ended.is_none() && (now >= watch.expires_at || span.is_none()) {
+        // And nothing beside it: "I am still watching" in one message and
+        // "it did not come down" in the next would both be this check's.
+        verdict.offered = None;
         verdict.ended = Some((
             crate::watch::EXPIRED,
             say_expired(watch, verdict.lowest_price, verdict.last_price, verdict.last_read_at),
@@ -418,11 +429,22 @@ fn named_flight(found: &Found) -> String {
 /// calendar's estimate, and says which kind of price it is: a bookable one
 /// is paid as stated, any other is checked at the link.
 fn say_hit(watch: &FareWatch, found: &Found, also: Option<&Found>) -> String {
+    // A window is many dates and the hit is one of them: the message says
+    // which, or nobody could book what it announces.
+    let which = if watch.is_exact() {
+        dates(watch)
+    } else {
+        let on = |d: chrono::NaiveDate| d.format("%-d %B").to_string();
+        match found.back {
+            Some(back) => format!("leaving {} and back {}", on(found.depart), on(back)),
+            None => format!("leaving {}, one way", on(found.depart)),
+        }
+    };
     let mut said = if found.bookable {
         format!(
             "{}, {} is {}, bookable now: {}. It was from {} when you asked.",
             route(watch),
-            dates(watch),
+            which,
             crate::watch::money(found.price, &watch.currency),
             named_flight(found),
             crate::watch::money(watch.first_price, &watch.currency),
@@ -431,12 +453,15 @@ fn say_hit(watch: &FareWatch, found: &Found, also: Option<&Found>) -> String {
         format!(
             "{}, {} is from {}: {}. It was from {} when you asked.",
             route(watch),
-            dates(watch),
+            which,
             crate::watch::money(found.price, &watch.currency),
             named_flight(found),
             crate::watch::money(watch.first_price, &watch.currency),
         )
     };
+    if !watch.is_exact() {
+        said.push_str(&format!(" You asked about {}.", dates(watch)));
+    }
     // A Duffel offer has no address worth sending: its checkout link is
     // single-use and opens on an empty search, so the desk makes one when
     // asked. An Ignav fare links to the live price where there is one.
@@ -446,15 +471,18 @@ fn say_hit(watch: &FareWatch, found: &Found, also: Option<&Found>) -> String {
         said.push_str(&format!(" Check the live price: {link}"));
     }
     if let Some(also) = also {
+        // A price nobody holds for the traveller is a "from", here as in
+        // the hit itself.
+        let from = if also.bookable { "" } else { "from " };
         match also.back {
             Some(back) => said.push_str(&format!(
-                " Leaving {} and back {} is cheaper still, {}.",
+                " Leaving {} and back {} is cheaper still, {from}{}.",
                 also.depart.format("%-d %B"),
                 back.format("%-d %B"),
                 crate::watch::money(also.price, &watch.currency),
             )),
             None => said.push_str(&format!(
-                " Leaving {} is cheaper still, {}.",
+                " Leaving {} is cheaper still, {from}{}.",
                 also.depart.format("%-d %B"),
                 crate::watch::money(also.price, &watch.currency),
             )),
@@ -1085,16 +1113,92 @@ mod tests {
     }
 
     #[test]
-    fn a_window_shrinks_from_the_front_and_marks_where_it_read() {
+    fn a_window_is_asked_for_less_its_days_gone_by_and_is_never_rewritten() {
         let mut watch = window();
         watch.depart_from = date(2027, 5, 10);
         watch.depart_to = date(2027, 5, 25);
         let now = stamp(2027, 5, 15, 12, 0);
+        assert_eq!(calendar_span(&watch, now.date()), Some((date(2027, 5, 16), date(2027, 5, 25))));
         let reading = FareReading::Price { own: fare(2027, 5, 20, 140.0), neighbours: Vec::new() };
         let verdict = decide(&watch, &reading, None, None, None, now);
-        assert_eq!(verdict.depart_from, date(2027, 5, 16));
+        assert_eq!(verdict.depart_from, date(2027, 5, 10), "the row keeps the dates that were asked for");
         assert_eq!(verdict.lowest_on, Some(date(2027, 5, 20)));
-        assert_eq!(watch.depart_from, date(2027, 5, 10));
+    }
+
+    #[test]
+    fn a_window_on_its_last_day_is_still_a_window_with_its_stay() {
+        // Written back as its last day alone it would read as exact dates
+        // and one way: asked one-way, confirmed one-way against a return's
+        // target, and announced as "31 May, one way".
+        let mut watch = window();
+        watch.stay_days = Some(4);
+        let now = stamp(2027, 5, 30, 2, 0);
+        let reading = FareReading::Price { own: fare(2027, 5, 31, 140.0), neighbours: Vec::new() };
+        let verdict = decide(&watch, &reading, None, None, None, now);
+        let mut after = watch.clone();
+        after.depart_from = verdict.depart_from;
+        assert!(!after.is_exact());
+        assert_eq!(stay_of(&after), Some(4));
+        assert_eq!(calendar_span(&after, now.date()), Some((date(2027, 5, 31), date(2027, 5, 31))));
+        assert_eq!(dates(&after), "any day 1–31 May, 4 nights");
+        assert!(candidates(&after, &reading).offer.is_none(), "a window never offers other dates");
+    }
+
+    #[test]
+    fn a_windows_hit_says_which_date_it_is_for_and_keeps_it() {
+        let mut watch = window();
+        watch.stay_days = Some(4);
+        let now = stamp(2027, 4, 20, 12, 0);
+        // The calendar's cheapest was the 13th; the one that confirmed is the 9th.
+        let reading = FareReading::Price { own: fare(2027, 5, 13, 100.0), neighbours: vec![fare(2027, 5, 9, 105.0)] };
+        let mut hit = found(2027, 5, 9, 112.40);
+        hit.back = Some(date(2027, 5, 13));
+        let verdict = decide(&watch, &reading, Some(&hit), None, None, now);
+        let (why, said) = verdict.ended.clone().unwrap();
+        assert_eq!(why, crate::watch::HIT);
+        assert!(said.starts_with("AMS–LIS, leaving 9 May and back 13 May is €112.40, bookable now"), "got: {said}");
+        assert!(said.contains("You asked about any day 1–31 May, 4 nights."), "got: {said}");
+        assert_eq!(verdict.lowest_on, Some(date(2027, 5, 9)), "the date that confirmed, not the calendar's cheapest");
+    }
+
+    #[test]
+    fn dates_gone_by_end_a_watch_as_expired_whatever_its_streak() {
+        // Nothing was asked, so nothing was unreadable: with two checks
+        // already against it the watch would otherwise end saying no fare
+        // was priced at three checks running.
+        let mut watch = watch();
+        watch.unreadable_streak = 2;
+        let now = stamp(2027, 5, 12, 12, 0);
+        let verdict = decide(&watch, &FareReading::Unreadable("its dates have passed".to_string()), None, None, None, now);
+        assert_eq!(verdict.ended.as_ref().map(|(why, _)| *why), Some(crate::watch::EXPIRED));
+        assert_eq!(verdict.unreadable_streak, 2);
+    }
+
+    #[test]
+    fn a_watch_that_expires_offers_nothing_at_the_same_check() {
+        let mut watch = watch();
+        watch.expires_at = stamp(2027, 5, 1, 0, 0);
+        let now = stamp(2027, 5, 1, 12, 0);
+        let reading = FareReading::Price { own: fare(2027, 5, 12, 158.0), neighbours: vec![fare(2027, 5, 9, 100.0)] };
+        let offer = found(2027, 5, 9, 100.0);
+        let verdict = decide(&watch, &reading, None, None, Some(&offer), now);
+        assert_eq!(verdict.ended.as_ref().map(|(why, _)| *why), Some(crate::watch::EXPIRED));
+        assert!(verdict.offered.is_none(), "not \"I am still watching\" beside \"it did not come down\"");
+    }
+
+    #[test]
+    fn a_cheaper_date_beside_a_hit_is_a_from_unless_it_can_be_paid() {
+        let watch = watch();
+        let now = stamp(2027, 4, 20, 12, 0);
+        let reading = FareReading::Price { own: fare(2027, 5, 12, 110.0), neighbours: Vec::new() };
+        let hit = found(2027, 5, 12, 112.40);
+        let mut also = found(2027, 5, 9, 90.0);
+        also.bookable = false;
+        let said = decide(&watch, &reading, Some(&hit), Some(&also), None, now).ended.unwrap().1;
+        assert!(said.contains("Leaving 9 May is cheaper still, from €90.00."), "got: {said}");
+        also.bookable = true;
+        let said = decide(&watch, &reading, Some(&hit), Some(&also), None, now).ended.unwrap().1;
+        assert!(said.contains("Leaving 9 May is cheaper still, €90.00."), "got: {said}");
     }
 
     #[test]

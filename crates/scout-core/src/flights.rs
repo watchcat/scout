@@ -21,7 +21,7 @@ use crate::tools::trips::{
 pub const FLIGHT_TURNS: usize = 12;
 
 /// The tools whose rules the flight prompt may describe conditionally.
-pub const FLIGHT_TOOLS: &[&str] = &["flight_booking_links", "create_booking_link"];
+pub const FLIGHT_TOOLS: &[&str] = &["flight_booking_links", "create_booking_link", "watch_fare"];
 
 /// The trip-planning tools: a finding from any of them brings the trip
 /// presentation rules.
@@ -86,6 +86,12 @@ price a whole month; a week either side is the most that can be checked.
 - When flight_booking_links is available, and the brief names an ignav \
 offer_id to book, call it with that offer_id. It re-checks the fare and \
 returns the airline's page and any resellers.
+- When watch_fare is available, and the brief asks to be told when a \
+fare is cheap or comes down, call watch_fare. Pass a target only when \
+the brief gives an amount the user named; never work one out and never \
+pass a fare a search returned. Report its `say` word for word. Running \
+watches are listed and stopped by the main desk, not here: say so when \
+asked.
 - When create_booking_link is available, and the brief asks to book a \
 Duffel row, call it.
 - If the brief asks to book and you have no booking tool, do not search \
@@ -161,12 +167,16 @@ pub(crate) fn flight_preamble(available: &[&str]) -> String {
 }
 
 /// The booking tools this install actually has, for the prompt filter.
-fn available_tools(d: &AgentDeps) -> Vec<&'static str> {
+///
+/// `watching` is whether this run has somewhere a watch's message may go:
+/// see `watch::deliver_to`.
+fn available_tools(d: &AgentDeps, watching: bool) -> Vec<&'static str> {
     FLIGHT_TOOLS
         .iter()
         .copied()
         .filter(|tool| match *tool {
             "flight_booking_links" => d.ignav.is_some(),
+            "watch_fare" => watching && crate::fare_watch_pass::fare_pair(d.ignav.as_ref(), d.duffel.as_ref()).is_some(),
             "create_booking_link" => d.duffel.is_some() && d.links_enabled && d.return_url.is_some(),
             _ => false,
         })
@@ -184,6 +194,7 @@ pub fn build_flight_agent(
     facts: &[(String, String)],
     budget: std::sync::Arc<crate::tools::budget::FlightBudget>,
     observer: &std::sync::Arc<crate::observer::Observer>,
+    watch_to: Option<scout_api::ReplyTo>,
 ) -> rig::agent::Agent<crate::llm::GatewayModel> {
     let (account_id, conversation_id) = (run.account_id, run.conversation_id);
     // Priced in the traveller's own currency, or Duffel's euros and
@@ -196,7 +207,7 @@ pub fn build_flight_agent(
     });
     let model = d.gateway.model(crate::llm::Role::Flight, crate::llm::Ctx::of_run(d.metrics, account_id, observer));
     let mut builder = rig::agent::AgentBuilder::new(model)
-        .preamble(&flight_preamble(&available_tools(d)))
+        .preamble(&flight_preamble(&available_tools(d, watch_to.is_some())))
         .tool(crate::tools::duffel::FlightSearchTool {
             duffel: d.duffel.clone(),
             store: d.store.clone(),
@@ -210,7 +221,7 @@ pub fn build_flight_agent(
             store: d.store.clone(),
             account_id,
             duffel: d.duffel.clone(),
-            ignav,
+            ignav: ignav.clone(),
             budget,
         })
         // Trip planning needs no provider, but a trip is a flight plan, so
@@ -234,6 +245,23 @@ pub fn build_flight_agent(
         .tool(DropTripSegmentTool { store: d.store.clone(), account_id })
         .tool(DeleteTripTool { store: d.store.clone(), account_id })
         .tool(KeepTripTool { store: d.store.clone(), account_id });
+    // A fare watch needs a pair of providers, one to read it daily and one
+    // to confirm it, and somewhere to send its message. The range provider
+    // is the client above, so a watch is priced in the traveller's market
+    // on the day it starts.
+    if let (Some(pair), Some(reply_to)) =
+        (crate::fare_watch_pass::fare_pair(ignav.as_ref(), d.duffel.as_ref()), &watch_to)
+    {
+        builder = builder.tool(crate::tools::fare_watch::WatchFareTool {
+            store: d.store.clone(),
+            account_id,
+            reply_to: reply_to.clone(),
+            pair,
+            market: fare_market(facts),
+            started: std::sync::atomic::AtomicUsize::new(0),
+            metrics: d.metrics,
+        });
+    }
     // Where an Ignav row can actually be bought.
     if let Some(ignav) = &d.ignav {
         builder = builder.tool(crate::tools::ignav::BookingLinksTool {
@@ -263,6 +291,7 @@ pub fn ask_flights(
     facts: &[(String, String)],
     budget: std::sync::Arc<crate::tools::budget::FlightBudget>,
     observer: std::sync::Arc<crate::observer::Observer>,
+    watch_to: Option<scout_api::ReplyTo>,
 ) -> Specialist<crate::llm::GatewayModel> {
     let markup = crate::agent::markup_rate(d);
     Specialist {
@@ -280,7 +309,7 @@ pub fn ask_flights(
                       something a trip already holds. It returns findings - the real \
                       search and booking results - plus guidance on presenting them."
             .to_string(),
-        agent: build_flight_agent(d, run, facts, budget, &observer),
+        agent: build_flight_agent(d, run, facts, budget, &observer, watch_to),
         observer,
         guidance: Box::new(move |findings: &[Finding]| guidance(findings, markup)),
         budget: SPECIALIST_BUDGET,
@@ -783,7 +812,7 @@ mod tests {
         let budget = std::sync::Arc::new(crate::tools::budget::FlightBudget::default());
         let observer = std::sync::Arc::new(crate::observer::Observer::new(events, 1));
 
-        let tool = ask_flights(&core.deps, &run, &[], budget, observer);
+        let tool = ask_flights(&core.deps, &run, &[], budget, observer, None);
 
         assert_eq!(rig::tool::Tool::name(&tool), "ask_flights");
         let d = rig::tool::Tool::description(&tool);

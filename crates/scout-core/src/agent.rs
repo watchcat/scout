@@ -914,7 +914,7 @@ pub fn build_agent(
         builder = builder.tool(crate::shops::ask_shops(d, sessions, account_id, facts, observer.clone(), pages.clone()));
     }
     if d.duffel.is_some() || d.ignav.is_some() {
-        builder = builder.tool(crate::flights::ask_flights(d, run, facts, flights, observer));
+        builder = builder.tool(crate::flights::ask_flights(d, run, facts, flights, observer, watch_to.clone()));
     }
     builder.default_max_turns(MAX_TURNS).build()
 }

@@ -668,6 +668,27 @@ impl Core {
                 Err(e) => tracing::warn!(error = %e, "could not prune the price watches"),
             }
 
+            // Fare watches, after the price ones and in the same place
+            // for the same reason. Not run where no provider can price
+            // a span of dates: there is then nobody to ask.
+            match self.check_fare_watches().await {
+                Ok(pass) if pass.due == 0 => {}
+                Ok(pass) => tracing::info!(
+                    due = pass.due,
+                    checked = pass.checked,
+                    ended = pass.ended,
+                    left = pass.left,
+                    took_ms = pass.took.as_millis() as u64,
+                    "fare watches checked"
+                ),
+                Err(e) => tracing::warn!(error = %e, "could not check the fare watches"),
+            }
+            match self.prune_fare_watches().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(pruned = n, "fare watches long ended dropped"),
+                Err(e) => tracing::warn!(error = %e, "could not prune the fare watches"),
+            }
+
             match crate::backup::is_due(&dir) {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -861,6 +882,43 @@ impl Core {
             self.wake_mirror();
         }
         Ok(pass)
+    }
+
+    /// How long a pass over the fare watches may go on taking them up.
+    /// Half the price pass's, which runs ahead of it in the same hourly
+    /// tick: a check is one request to a provider and two at most to
+    /// confirm, with no shop to be patient with.
+    const FARE_PASS_BUDGET: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+    /// Reads again every fare watch that is due; see
+    /// `fare_watch_pass::check_due`. No model is asked anything. With no
+    /// range provider configured there is no pass, and a watch started
+    /// when there was one waits: it is neither read nor ended here.
+    async fn check_fare_watches(&self) -> anyhow::Result<crate::watch::Pass> {
+        let Some(pair) = crate::fare_watch_pass::fare_pair(self.deps.ignav.as_ref(), self.deps.duffel.as_ref()) else {
+            return Ok(crate::watch::Pass::default());
+        };
+        let (store, metrics) = (self.store(), self.deps.metrics);
+        let now = chrono::Utc::now().naive_utc();
+        // In a task of its own, as the price pass is: a panic in it comes
+        // back as an error to log and not through the maintenance loop.
+        let pass = tokio::spawn(async move {
+            crate::fare_watch_pass::check_due(&store, metrics, &pair, now, Self::FARE_PASS_BUDGET).await
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("the fare-watch pass did not finish: {e}"))??;
+        if pass.ended > 0 {
+            self.wake_mirror();
+        }
+        Ok(pass)
+    }
+
+    /// Drops the fare watches that ended `watch::KEEP_ENDED_DAYS` ago or
+    /// longer, as the price ones are dropped.
+    async fn prune_fare_watches(&self) -> anyhow::Result<usize> {
+        let store = self.store();
+        let before = chrono::Utc::now().naive_utc() - chrono::Duration::days(crate::watch::KEEP_ENDED_DAYS);
+        blocking(move || store.prune_fare_watches(before)).await
     }
 
     /// Drops the price watches that ended `watch::KEEP_ENDED_DAYS` ago or
@@ -1284,7 +1342,7 @@ mod tests {
         let start = src.find("pub async fn run_maintenance").expect("the loop must exist");
         let body = &src[start..];
         let backup = body.find("backup::is_due").expect("the backup check must exist");
-        for call in ["self.check_watches()", "self.prune_watches()"] {
+        for call in ["self.check_watches()", "self.prune_watches()", "self.check_fare_watches()", "self.prune_fare_watches()"] {
             let at = body.find(call).unwrap_or_else(|| panic!("{call} is never called from the loop"));
             assert!(at < backup, "{call} sits below the backup's continue and would run once a day");
         }

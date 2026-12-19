@@ -197,6 +197,7 @@ const MAIN_ACTS: &[&str] = &[
 ];
 const DESK_READS: &[&str] = &["FlightSearchTool", "ShowTripTool", "BookingLinksTool", "BookingLinkTool"];
 const DESK_ACTS: &[&str] = &[
+    "WatchFareTool",
     "FinaliseTripTool",
     "AddTripSegmentTool",
     "AddTripItemTool",

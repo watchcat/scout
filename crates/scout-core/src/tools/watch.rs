@@ -157,6 +157,15 @@ impl Tool for WatchPriceTool {
     }
 }
 
+/// Every watch an account has running, of both kinds. Two lists and not
+/// one: a product page and a flight are not described by the same fields,
+/// and the model is to repeat what it is given, not to reconcile it.
+#[derive(Debug, Serialize)]
+pub struct AllWatches {
+    pub prices: Vec<Listed>,
+    pub fares: Vec<crate::fare_watch::ListedFare>,
+}
+
 pub struct ListWatchesTool {
     pub store: Store,
     pub account_id: i64,
@@ -169,12 +178,13 @@ impl Tool for ListWatchesTool {
     const NAME: &'static str = "list_watches";
     type Error = StoreToolError;
     type Args = NoArgs;
-    type Output = Vec<Listed>;
+    type Output = AllWatches;
 
     fn description(&self) -> String {
-        "List the user's running price watches: what is watched and where, the target, the last \
-         price Scout read and the day it last checked. The amounts and days are written out; \
-         repeat them as they are."
+        "List the user's running watches, of both kinds: `prices` are product pages, `fares` are \
+         flight fares started by the flight desk. Each says what is watched, what the user is told \
+         at, the last price Scout read and the day it last checked. The amounts and days are \
+         written out; repeat them as they are."
             .to_string()
     }
 
@@ -184,11 +194,16 @@ impl Tool for ListWatchesTool {
 
     async fn call(&self, _args: Self::Args) -> Result<Self::Output, Self::Error> {
         let (store, account_id) = (self.store.clone(), self.account_id);
-        let live = tokio::task::spawn_blocking(move || store.live_watches(account_id))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-        Ok(live.iter().map(watch::listed).collect())
+        let (prices, fares) = tokio::task::spawn_blocking(move || {
+            Ok::<_, anyhow::Error>((store.live_watches(account_id)?, store.live_fare_watches(account_id)?))
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+        Ok(AllWatches {
+            prices: prices.iter().map(watch::listed).collect(),
+            fares: fares.iter().map(crate::fare_watch::listed).collect(),
+        })
     }
 }
 
@@ -211,8 +226,8 @@ impl Tool for StopWatchTool {
     type Output = super::Said;
 
     fn description(&self) -> String {
-        "Stop one of the user's price watches by id (see list_watches). Nothing more is sent about \
-         a stopped watch."
+        "Stop one of the user's watches by id, a price watch or a fare watch (see list_watches). \
+         Nothing more is sent about a stopped watch."
             .to_string()
     }
 
@@ -227,16 +242,27 @@ impl Tool for StopWatchTool {
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
         let (store, account_id) = (self.store.clone(), self.account_id);
         let now = chrono::Utc::now().naive_utc();
-        let stopped = tokio::task::spawn_blocking(move || store.stop_watch(account_id, args.id, now))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
+        // One id names one watch of either kind: both tables draw their
+        // ids from one sequence, so the second look is never at another's.
+        let stopped = tokio::task::spawn_blocking(move || {
+            Ok::<_, anyhow::Error>(match store.stop_watch(account_id, args.id, now)? {
+                Some(price) => (Some(price), None),
+                None => (None, store.stop_fare_watch(account_id, args.id, now)?),
+            })
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
         Ok(super::Said::new(match stopped {
-            Some(watch) => {
+            (Some(watch), _) => {
                 self.metrics.watch_ended(watch::STOPPED);
                 watch::say_stopped(&watch)
             }
-            None => "no running price watch with that id; list_watches shows the ones there are".to_string(),
+            (None, Some(fare)) => {
+                self.metrics.fare_watch_ended(watch::STOPPED);
+                crate::fare_watch::say_stopped(&fare)
+            }
+            (None, None) => "no running watch with that id; list_watches shows the ones there are".to_string(),
         }))
     }
 }
@@ -316,7 +342,9 @@ mod tests {
         );
 
         let list = ListWatchesTool { store: store.clone(), account_id: 1 };
-        let listed = list.call(NoArgs {}).await.unwrap();
+        let all = list.call(NoArgs {}).await.unwrap();
+        assert!(all.fares.is_empty());
+        let listed = all.prices;
         assert_eq!(listed.len(), 1);
         assert_eq!(Some(listed[0].id), started.id);
         assert_eq!((listed[0].title.as_str(), listed[0].shop.as_str()), ("Widget", "127.0.0.1"));
@@ -329,9 +357,83 @@ mod tests {
 
         let stop = StopWatchTool { store: store.clone(), account_id: 1, metrics: counters() };
         assert_eq!(stop.call(StopWatchArgs { id: listed[0].id }).await.unwrap().say, "Stopped watching Widget at 127.0.0.1.");
-        assert!(list.call(NoArgs {}).await.unwrap().is_empty());
+        assert!(list.call(NoArgs {}).await.unwrap().prices.is_empty());
         let again = stop.call(StopWatchArgs { id: listed[0].id }).await.unwrap().say;
-        assert!(again.starts_with("no running price watch with that id"), "got: {again}");
+        assert!(again.starts_with("no running watch with that id"), "got: {again}");
+    }
+
+    /// A fare watch as the desk would have started it: AMS–LIS, out 12 May
+    /// 2027 and back the 16th, told at 120 euros, read at 158.
+    fn a_fare_watch(store: &Store, account_id: i64) -> crate::store::FareWatch {
+        let now = chrono::Utc::now().naive_utc();
+        let day = |d: u32| chrono::NaiveDate::from_ymd_opt(2027, 5, d).unwrap();
+        let new = crate::store::NewFareWatch {
+            account_id,
+            channel: "telegram",
+            address: "99",
+            origin: "AMS",
+            destination: "LIS",
+            depart_from: day(12),
+            depart_to: day(12),
+            return_date: Some(day(16)),
+            stay_days: None,
+            adults: 2,
+            cabin_class: None,
+            max_connections: None,
+            currency: "EUR",
+            target: Some(120.0),
+            price: 158.0,
+            lowest_on: None,
+            range_provider: "ignav",
+            market: Some("NL"),
+            now,
+            expires_at: now + chrono::Duration::days(60),
+        };
+        match store.start_fare_watch(&new, 10, 5).unwrap() {
+            crate::store::FareWatchStarted::Started(watch) => watch,
+            other => panic!("the fare watch did not start: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fare_watch_is_listed_beside_the_price_ones() {
+        let (store, _d) = setup();
+        let shop = a_shop().await;
+        watching(&store, &shop, 1, ReplyTo::telegram(99)).call(under(&shop, "widget", 300.0)).await.unwrap();
+        let fare = a_fare_watch(&store, 1);
+
+        let all = ListWatchesTool { store: store.clone(), account_id: 1 }.call(NoArgs {}).await.unwrap();
+        assert_eq!(all.prices.len(), 1);
+        assert_eq!(all.fares.len(), 1);
+        let handed = serde_json::to_value(&all).unwrap();
+        assert_eq!(handed["fares"][0]["id"], fare.id);
+        assert_eq!(handed["fares"][0]["kind"], "fare");
+        assert_eq!(handed["fares"][0]["route"], "AMS–LIS");
+        assert_eq!(handed["fares"][0]["last_fare"], "€158.00");
+        assert_eq!(handed["fares"][0]["told_at"], "€120.00");
+        // Another account's list holds neither.
+        let theirs = ListWatchesTool { store, account_id: 2 }.call(NoArgs {}).await.unwrap();
+        assert!(theirs.prices.is_empty() && theirs.fares.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_id_stops_a_watch_of_either_kind() {
+        let (store, _d) = setup();
+        let shop = a_shop().await;
+        let price = watching(&store, &shop, 1, ReplyTo::telegram(99)).call(under(&shop, "widget", 300.0)).await.unwrap();
+        let fare = a_fare_watch(&store, 1);
+        assert_ne!(price.id, Some(fare.id), "one sequence, so one id is one watch");
+
+        // Not another account's to stop, whichever kind it is.
+        let theirs = StopWatchTool { store: store.clone(), account_id: 2, metrics: counters() };
+        assert!(theirs.call(StopWatchArgs { id: fare.id }).await.unwrap().say.starts_with("no running watch"));
+
+        let stop = StopWatchTool { store: store.clone(), account_id: 1, metrics: counters() };
+        let said = stop.call(StopWatchArgs { id: fare.id }).await.unwrap().say;
+        assert!(said.starts_with("Stopped watching") && said.contains("AMS–LIS"), "got: {said}");
+        assert!(store.live_fare_watches(1).unwrap().is_empty());
+        assert_eq!(store.live_watches(1).unwrap().len(), 1, "the price watch is not the one stopped");
+        assert!(store.pending_mirror("telegram", 10).unwrap().is_empty(), "a stop sends nothing");
     }
 
     #[tokio::test]
@@ -339,11 +441,11 @@ mod tests {
         let (store, _d) = setup();
         let shop = a_shop().await;
         let mine = watching(&store, &shop, 1, ReplyTo::telegram(99)).call(under(&shop, "widget", 300.0)).await.unwrap();
-        assert!(ListWatchesTool { store: store.clone(), account_id: 2 }.call(NoArgs {}).await.unwrap().is_empty());
+        assert!(ListWatchesTool { store: store.clone(), account_id: 2 }.call(NoArgs {}).await.unwrap().prices.is_empty());
         let theirs = StopWatchTool { store: store.clone(), account_id: 2, metrics: counters() };
         let said = theirs.call(StopWatchArgs { id: mine.id.unwrap() }).await.unwrap().say;
-        assert!(said.starts_with("no running price watch with that id"), "got: {said}");
-        assert_eq!(ListWatchesTool { store, account_id: 1 }.call(NoArgs {}).await.unwrap().len(), 1);
+        assert!(said.starts_with("no running watch with that id"), "got: {said}");
+        assert_eq!(ListWatchesTool { store, account_id: 1 }.call(NoArgs {}).await.unwrap().prices.len(), 1);
     }
 
     #[tokio::test]

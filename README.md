@@ -20,9 +20,10 @@ Scout is two things behind one chat:
   reads the real price, compares offers on what they cost delivered, watches a
   price for you and remembers what you bought.
 - **[Trips](#part-two-trips).** It searches live fares, watches one and
-  tells you when it is cheap, builds a multi-city plan across as many
-  messages as it takes, and keeps that plan on a page you can share, with
-  the hotel confirmations mailed to it filed beside the flights.
+  tells you when it is cheap, compares travel eSIM plans across countries,
+  builds a multi-city plan across as many messages as it takes, and keeps
+  that plan on a page you can share, with the hotel confirmations mailed to
+  it filed beside the flights.
 
 It never buys anything. You get verified links and arithmetic done in Rust
 rather than guessed at, and the purchase stays in your hands.
@@ -337,6 +338,32 @@ in [`docs/how-flight-search-works.md`](docs/how-flight-search-works.md).
   request, the other prices one journey and names the flights. Today the
   first is Ignav and the second is Duffel and Ignav merged, or Ignav alone;
   the pair is chosen in one function, which is where a third provider goes
+
+### Travel eSIMs
+
+*Needs `ESIM_CONFIG` (copy `deploy/esim.example.toml` and `deploy/esim-catalog.example.toml`).*
+
+- *"Cheapest eSIM for Japan and South Korea, 14 days, 10 GB, data only"* or
+  *"Europe for two weeks with calls and SMS."* Give countries or regions,
+  data needed, trip length, and whether you need voice calls, SMS, or a
+  phone number
+- **Ranked in Rust from a stored catalog.** Plans live in DuckDB—loaded on
+  start from a curated TOML file and refreshed in the background from
+  configured JSON feeds or the Airalo Partner API v2—and are filtered and
+  compared deterministically rather than guessed from search snippets. When
+  no voice or SMS plan covers the trip, Scout says so and offers the best
+  data-only fallback instead of dropping the requirement quietly
+- **One regional plan vs. splitting across eSIMs.** For multi-country trips,
+  an exact bitmask dynamic-programming solver compares single local,
+  regional, and global plans against multi-eSIM bundles (up to four plans,
+  with renewal fallback when a trip outlasts one plan's validity). Scout
+  only recommends splitting across multiple eSIMs when it saves at least
+  **$1.00 or 5%** over the cheapest single plan
+- **Currency, freshness, and links.** Prices are normalised in integer cents
+  using the FX table in `ESIM_CONFIG` (currencies without a rate are noted
+  separately rather than guessed), stale entries past `stale_after_days` are
+  flagged, and optional per-provider affiliate URL templates read their
+  partner IDs from `.env` (falling back to direct provider links when unset)
 
 ### The trip builder
 
@@ -810,6 +837,7 @@ compiles from source.
 | `INBOX_DOMAIN` | `goodscout.fyi` | the domain the booking addresses are on; must be the one Resend receives for |
 | `NOMINATIM_EMAIL` | — | a contact for the geocoder's User-Agent, as Nominatim's usage policy asks. Places on a trip are looked up once each, when a location first asks about them |
 | `NOMINATIM_BASE_URL` | `https://nominatim.openstreetmap.org` | a Nominatim of your own, if you run one |
+| `ESIM_CONFIG` | — | path to the eSIM provider, FX, and affiliate TOML file (see `deploy/esim.example.toml`). Unset, `search_esims` is not registered. Any `*_env` secrets named inside it (such as `TRAVELPAYOUTS_MARKER`, `AIRALO_CLIENT_ID`, `AIRALO_CLIENT_SECRET`, or `ESIM_FEED_BEARER_TOKEN`) are read from `.env` |
 
 **The website** — all four must be set, or sign-in does not mount and the site
 serves the public page only
@@ -921,6 +949,12 @@ file together with a build that knows everything in it: a build that meets a
 table it does not know, a `[chooser]` before the chooser existed, refuses to
 start.
 
+**The eSIM catalog** works the same way. When `deploy/esim.toml` exists
+(and optionally `deploy/esim-catalog.toml` beside it; both are gitignored),
+`scripts/deploy-k3s.sh` ships them as the `scout-esim` ConfigMap mounted
+read-only at `/etc/scout-esim` and restarts the pod when they change. Scout
+reads them when `.env` sets `ESIM_CONFIG=/etc/scout-esim/esim.toml`.
+
 **The browser pod.** Rendering pages in headless Chromium happens outside
 Scout's own pod. The deploy runs a second pod from the same image,
 `scout-browser` (`deploy/k8s/browser.yaml`), and Scout asks it for every
@@ -986,8 +1020,9 @@ flowchart TD
     st --> core["scout-core<br/>run: bounded, traced, link-checked"]
     sw --> core
 
-    core --> main["Main agent<br/>up to 15 tools of its own"]
+    core --> main["Main agent<br/>up to 16 tools of its own"]
     main --> shoptools["Shopping tools<br/>search_web, search_secondhand, search_bol *,<br/>fetch_page, compare_prices"]
+    main --> esimtool["eSIM catalog<br/>search_esims *"]
     main --> memtools["Memory tools<br/>purchases, facts, reminders, price and fare watches"]
     main --> shopdesk["ask_shops *<br/>shop desk: one nested run a page, 6 tools"]
     main --> flightdesk["ask_flights *<br/>flight desk: one nested agent, up to 16 tools"]
@@ -996,6 +1031,7 @@ flowchart TD
     shoptools --> pod2["scout-browser pod<br/>renders"]
     flightdesk --> providers["Duffel, Ignav"]
     flightdesk --> db[("DuckDB")]
+    esimtool --> db
     memtools --> db
 
     main --> gw["Model gateway"]

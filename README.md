@@ -264,7 +264,7 @@ than the request has left.
 
 ## Part two: Trips
 
-*Optional — needs a Duffel and/or Ignav key.*
+*Optional — needs a key for Duffel, Ignav or Nuitee; any one will do.*
 
 <p align="center">
   <img src="crates/scout-web/src/assets/trips-desktop.webp" alt="Scout trip planner on desktop: the route across the top, then a row for each day of the trip with what falls on it, a booking address in the sidebar, and each item marked held or still to book" width="900">
@@ -298,13 +298,19 @@ and putting them in one list without saying so is how a comparison lies.
   connection moves you between airports or the trip is two separate tickets
 - `flex_days` prices a **±3 day window** in one call and reports the cheapest
   fare per day. Measured on AMS–LIS: €101 to €143 across one week
-- **Two providers, merged and labelled.** Duffel sells live bookable offers;
-  Ignav sells fare data that its own docs say to show as *"from $299"*. Every
-  row carries its source and whether the price is bookable, and Rust says so
-  loudly when an approximate fare undercuts one somebody could actually pay
+- **Three providers, merged and labelled.** Duffel sells live bookable offers;
+  Ignav sells fare data that its own docs say to show as *"from $299"*;
+  Nuitee's prices are live in its own system and payable only through its
+  own checkout, which Scout does not have. Every row carries its source and
+  whether the price is bookable, live, approximate or unconfirmed. When two
+  of them quote the same flights the row is listed once, at the firmer
+  price, and Rust says so loudly when a fare that cannot be paid undercuts
+  one that can
 - **Booking links** open the airline's own page with the flight already
   selected. The fare is re-checked at that moment, and a price that moved
-  since it was quoted is reported rather than glossed over
+  since it was quoted is reported rather than glossed over. For a Nuitee
+  row the link is the airline's search for those flights, and the price
+  given with it is the airline's own, with how far it sits from the row's
 - Scout never takes a payment or a passenger detail — there is nothing to leak
 
 One flight question, followed from the message to the reply, is written down
@@ -336,8 +342,9 @@ in [`docs/how-flight-search-works.md`](docs/how-flight-search-works.md).
   for your watches lists both, and stopping one works on either
 - **Two providers, in two roles.** One prices a span of dates in a single
   request, the other prices one journey and names the flights. Today the
-  first is Ignav and the second is Duffel and Ignav merged, or Ignav alone;
-  the pair is chosen in one function, which is where a third provider goes
+  first is Ignav and the second is Ignav merged with Duffel and Nuitee;
+  the pair is chosen in one function, which is where another provider goes.
+  Nuitee, where it is configured, is merged into the second role
 
 ### Travel eSIMs
 
@@ -556,6 +563,16 @@ the only way onto an itinerary is a click on the page.
   never repeats a price from earlier in the conversation; it searches again.
   Airport codes are the model's job, so a wrong one is a wrong answer rather
   than a silent one.
+- **A Nuitee price is not one you can pay where Scout sends you.** It is
+  what Nuitee's own checkout would charge, and Scout has no such checkout.
+  The one comparison made, in its sandbox, had the airline's site asking a
+  fifth more for the same flights, which is why the row says "from" and the
+  link comes with the airline's price. A journey with a connection has no
+  link at all, only the airline and the flight numbers. Nuitee answers its
+  own upstream failures with no flights and no error, so an empty answer
+  from it may be a failure Scout cannot see; `/metrics` counts them. And a
+  `sand_` key returns invented flights, some on an airline that does not
+  exist: Scout warns at start and in `/stat`, and still shows them.
 - **A range is one search per day.** Scout prices a range one day at a
   time, so ±3 days is the ceiling; the big sites answer month views from
   caches of indicative fares, which is a different and less honest product.
@@ -836,6 +853,8 @@ compiles from source.
 | `DUFFEL_MARKUP_RATE` | — | booking fee as a rate (`0.03` = 3%). Applied to quoted prices **and** the checkout, so they cannot diverge; refuses to start without `DUFFEL_LINKS_ENABLED` |
 | `DUFFEL_LINKS_ENABLED` | `false` | Duffel gates hosted checkout on new accounts — set once they enable it |
 | `IGNAV_API_KEY` | — | second flights provider, and the one a fare watch reads its calendar from: without it no fare can be watched. 1,000 free requests, then $0.002 each; a live fare watch costs one a day, and up to two more on a day its fare looks cheap. Prices are approximate, not bookable, and labelled as such |
+| `NUITEE_API_KEY` | — | third flights provider (LiteAPI; flights are switched on per key). Prices are live in Nuitee's system and not ones Scout can sell, and labelled as such. A `sand_` key answers with invented flights. Free inside 1,500 searches a booking, then €0.005 each; Scout books nothing, so `/stat` counts every search at that |
+| `NUITEE_CURRENCY` | `EUR` | the currency Nuitee is asked in. Keep it the one Duffel answers in: rows in two currencies are never compared |
 | `RESEND_WEBHOOK_SECRET` | — | signing secret of the `email.received` webhook that delivers mail to `/inbound/resend`; unset means no booking address |
 | `RESEND_BASE_URL` | `https://api.resend.com` | where the Resend API lives; the worker fetches each message's body and attachments from it |
 | `INBOX_DOMAIN` | `goodscout.fyi` | the domain the booking addresses are on; must be the one Resend receives for |
@@ -1051,7 +1070,7 @@ findings and guidance, never its own prose as fact. A desk takes no longer
 than the run has left, and its report reaches the wrap-up if the run is cut
 short. The flight desk is `flights.rs`; the shop desk is `shops.rs`.
 
-The tests pin all of it: `cargo test --workspace` runs **2,186 tests** with
+The tests pin all of it: `cargo test --workspace` runs **2,231 tests** with
 HTTP mocked via wiremock and DuckDB on temp files. No network, no API keys,
 no flakiness. The schema migration that moved every table onto account ids
 was rehearsed against a copy of the live database before it ran on the real
@@ -1221,7 +1240,7 @@ keeps to and where each number came from.
 ## Development
 
 ```bash
-cargo test --workspace      # 2,186 tests across five crates, no network
+cargo test --workspace      # 2,231 tests across five crates, no network
 node --test 'crates/scout-web/src/*.test.mjs'  # the chat client's own tests
 cargo clippy --workspace --all-targets  # clean
 cargo sweep --maxsize 15000 # target/ back under 15 GB (it reached 50); the next build refills what it needs

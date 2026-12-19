@@ -493,9 +493,11 @@ const IGNAV_LINKS_GUIDANCE: &str = "\
 Presenting flight_booking_links: give the airline's link first and name any \
 reseller that is cheaper, with both prices, rather than choosing for them. \
 The links open with the flight already selected, so there is nothing to \
-re-enter. The fare was re-checked at that moment: if a note says it has \
-risen or fallen, tell them the new price before they open anything and \
-never repeat the old one.";
+re-enter, unless a note says the link opens the airline's search: then say \
+they pick the flight there. The fare was re-checked at that moment: if a \
+note says it has risen or fallen, or that the airline's own page asks more \
+or less than the row said, tell them the new price before they open \
+anything and never repeat the old one.";
 
 const DUFFEL_LINK_GUIDANCE: &str = "\
 Presenting create_booking_link: give the link on its own line and say \

@@ -3069,6 +3069,10 @@ impl Store {
     /// `request_log.kind` for one search that reached Nuitee. Beside
     /// [`FLIGHT_SEARCH`] and not in place of it: that one counts a search
     /// a person caused, this one a request one provider bills.
+    ///
+    /// Written beside the row for whatever caused it, so the headline
+    /// counts in `usage_stats_for` and `usage_stats_all` leave both Nuitee
+    /// kinds out by name: a search is one request, whoever was sent it.
     pub const NUITEE_SEARCH: &'static str = "nuitee_search";
 
     /// `request_log.kind` for one request for an airline's link through
@@ -3122,6 +3126,7 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT account_id, strftime(created_at, '%Y-%m-%d') AS day, count(*)
              FROM request_log WHERE account_id = ? AND created_at >= CAST(? AS TIMESTAMP)
+               AND kind NOT IN ('nuitee_search', 'nuitee_links')
              GROUP BY account_id, day ORDER BY day ASC, account_id ASC",
         )?;
         let rows = stmt.query_map(params![account_id, cutoff], |row| {
@@ -3138,6 +3143,7 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT account_id, strftime(created_at, '%Y-%m-%d') AS day, count(*)
              FROM request_log WHERE created_at >= CAST(? AS TIMESTAMP)
+               AND kind NOT IN ('nuitee_search', 'nuitee_links')
              GROUP BY account_id, day ORDER BY day ASC, account_id ASC",
         )?;
         let rows = stmt.query_map(params![cutoff], |row| {
@@ -9909,6 +9915,21 @@ CREATE TABLE segment_candidates (
         // the person, not accumulate copies.
         s.note_delivery(1, "telegram", "-999").unwrap();
         assert_eq!(s.broadcast_targets().unwrap(), vec![(1, -999), (2, -100200300)]);
+    }
+
+    #[test]
+    fn what_was_sent_to_nuitee_is_counted_apart_and_not_in_the_headline() {
+        // One search a person caused writes a row for itself and one for
+        // the provider it reached; the headline counts the search once.
+        let (s, _dir) = test_store();
+        s.log_request_at(1, Store::FLIGHT_SEARCH, "2026-07-25 10:01:00").unwrap();
+        s.log_request_at(1, Store::NUITEE_SEARCH, "2026-07-25 10:01:00").unwrap();
+        s.log_request_at(1, Store::NUITEE_LINKS, "2026-07-25 10:02:00").unwrap();
+        let cutoff = "2026-07-25 00:00:00";
+        assert_eq!(s.usage_stats_for(cutoff, 1).unwrap(), vec![(1, "2026-07-25".to_string(), 1)]);
+        assert_eq!(s.usage_stats_all(cutoff).unwrap(), vec![(1, "2026-07-25".to_string(), 1)]);
+        assert_eq!(s.requests_of_kind(cutoff, Store::NUITEE_SEARCH, Some(1)).unwrap().get(&1), Some(&1));
+        assert_eq!(s.requests_of_kind(cutoff, Store::NUITEE_LINKS, None).unwrap().get(&1), Some(&1));
     }
 
     #[test]

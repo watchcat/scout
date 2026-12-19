@@ -51,6 +51,10 @@ pub enum IgnavError {
     Api { status: u16, body: String },
     #[error("ignav returned an unexpected response: {detail}")]
     Decode { detail: String },
+    /// Something the booking-links tool says for a row that is not
+    /// Ignav's, so the model is not told Ignav answered.
+    #[error("{0}")]
+    Said(String),
 }
 
 /// Ignav fare search. Search only — the booking-links endpoint is a
@@ -635,8 +639,8 @@ impl rig::tool::Tool for BookingLinksTool {
          and the link's price is the airline's own, which can be more than \
          the row said. Returns the \
          airline's own booking page and any resellers, each with their \
-         price, opening with the flight already selected — the user does not \
-         re-enter anything. Call it only when the user says which flight \
+         price. An ignav link opens with the flight already selected; a \
+         nuitee link opens the airline's search for those flights and dates. Call it only when the user says which flight \
          they want. The price is re-checked at this point, so read the notes: \
          a fare that has moved since you quoted it must be reported, not \
          glossed over. Does not work for Duffel rows — those use \
@@ -733,9 +737,9 @@ impl BookingLinksTool {
             quoted.legs.iter().flat_map(|leg| leg.flights.iter().cloned()).collect::<Vec<_>>().join(", ")
         );
         let Some(nuitee) = self.nuitee.as_ref() else {
-            return Err(IgnavError::Decode {
-                detail: format!("there is no link for {named} here — tell the user to buy it from the airline"),
-            });
+            return Err(IgnavError::Said(format!(
+                "there is no link for {named} here — tell the user to buy it from the airline"
+            )));
         };
         let adults = crate::tools::nuitee::NuiteeClient::party_of(&quoted.offer_id);
         let asked = nuitee.booking_links(quoted, adults).await;
@@ -746,20 +750,16 @@ impl BookingLinksTool {
         }
         let links = asked.map_err(|e| {
             tracing::warn!(error = %e, offer_id = %quoted.offer_id, "nuitee booking link lookup failed");
-            IgnavError::Decode {
-                detail: format!(
-                    "no link could be had for {named}: {e}. Tell the user to buy it from the airline, \
-                     and give the airline and flight numbers"
-                ),
-            }
+            IgnavError::Said(format!(
+                "no link could be had for {named}: {e}. Tell the user to buy it from the airline, \
+                 and give the airline and flight numbers"
+            ))
         })?;
         if links.is_empty() {
-            return Err(IgnavError::Decode {
-                detail: format!(
-                    "the airline gave no link for {named} — tell the user to buy it from the airline, and \
-                     give the airline and flight numbers"
-                ),
-            });
+            return Err(IgnavError::Said(format!(
+                "the airline gave no link for {named} — tell the user to buy it from the airline, and \
+                 give the airline and flight numbers"
+            )));
         }
 
         let mut options: Vec<BookingOption> = links
@@ -954,6 +954,8 @@ mod booking_tests {
             .to_string();
 
         assert!(refused.contains("allowance") && refused.contains("HV5955"), "{refused}");
+        assert!(!refused.contains("ignav"), "Ignav was not asked and did not answer: {refused}");
+        assert_eq!(links_logged(&tool), 1, "it was a request, and Nuitee answered it");
     }
 
     #[tokio::test]

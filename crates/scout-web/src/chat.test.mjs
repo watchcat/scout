@@ -434,6 +434,7 @@ test('a stale trip read cannot repaint a newer choice', () => {
 
 test('Ignav saved fares stay visibly approximate', () => {
   assert.deepEqual(savedFareQualifier('ignav'), { prefix: 'from ', note: 'estimate when saved' })
+  assert.deepEqual(savedFareQualifier('nuitee'), { prefix: 'from ', note: 'estimate when saved' })
   assert.deepEqual(savedFareQualifier('duffel'), { prefix: '', note: 'when saved' })
   // A fare off a forwarded confirmation is the total paid, not a quote
   // that may have moved since it was parked.

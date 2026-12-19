@@ -573,6 +573,8 @@ the only way onto an itinerary is a click on the page.
   from it may be a failure Scout cannot see; `/metrics` counts them. And a
   `sand_` key returns invented flights, some on an airline that does not
   exist: Scout warns at start and in `/stat`, and still shows them.
+  Nuitee answers with so many rows that it usually decides which currency a
+  search is ranked in, and rows in any other are left out.
 - **A range is one search per day.** Scout prices a range one day at a
   time, so ±3 days is the ceiling; the big sites answer month views from
   caches of indicative fares, which is a different and less honest product.
@@ -1070,7 +1072,7 @@ findings and guidance, never its own prose as fact. A desk takes no longer
 than the run has left, and its report reaches the wrap-up if the run is cut
 short. The flight desk is `flights.rs`; the shop desk is `shops.rs`.
 
-The tests pin all of it: `cargo test --workspace` runs **2,231 tests** with
+The tests pin all of it: `cargo test --workspace` runs **2,238 tests** with
 HTTP mocked via wiremock and DuckDB on temp files. No network, no API keys,
 no flakiness. The schema migration that moved every table onto account ids
 was rehearsed against a copy of the live database before it ran on the real
@@ -1240,7 +1242,7 @@ keeps to and where each number came from.
 ## Development
 
 ```bash
-cargo test --workspace      # 2,231 tests across five crates, no network
+cargo test --workspace      # 2,238 tests across five crates, no network
 node --test 'crates/scout-web/src/*.test.mjs'  # the chat client's own tests
 cargo clippy --workspace --all-targets  # clean
 cargo sweep --maxsize 15000 # target/ back under 15 GB (it reached 50); the next build refills what it needs

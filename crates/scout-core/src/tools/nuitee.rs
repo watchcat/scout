@@ -21,6 +21,10 @@ pub const NUITEE_API_BASE: &str = "https://api.liteapi.travel/v3.0";
 /// 1.8 MB, so at 8 MB the provider is not answering but flooding.
 const MAX_BODY_BYTES: u64 = 8 * 1024 * 1024;
 
+/// The most links kept from one answer. One fare brand each is what the
+/// docs describe; a reply has no use for more than a handful.
+const MAX_LINKS: usize = 5;
+
 #[derive(Debug, thiserror::Error)]
 pub enum NuiteeError {
     #[error("nuitee request failed: {0}")]
@@ -29,8 +33,13 @@ pub enum NuiteeError {
     Api { status: u16, body: String },
     #[error("nuitee returned an unexpected response: {detail}")]
     Decode { detail: String },
+    /// Refused here, before any request was made.
     #[error("{0}")]
     Refused(String),
+    /// HTTP 402 to a request for links: the account's allowance is spent.
+    /// Apart from `Refused` because this one did reach Nuitee.
+    #[error("Nuitee's allowance of booking links is used up")]
+    OutOfLinks,
 }
 
 /// Nuitee flight search: live prices, and the airline's own link on request.
@@ -156,10 +165,17 @@ impl NuiteeClient {
             // The carrier is the first two characters of the marketing flight
             // number, e.g. `HV` of `HV5955`.
             let full = leg.flights.first().ok_or_else(|| unreadable(flight))?;
+            // Two letters or digits and then a number, or it is not a flight
+            // number this endpoint can be asked about: a longer code would
+            // be cut in the wrong place and a wrong flight asked for.
             let (carrier, number) = full
                 .get(..2)
                 .zip(full.get(2..))
-                .filter(|(_, number)| !number.is_empty())
+                .filter(|(carrier, number)| {
+                    carrier.chars().all(|c| c.is_ascii_alphanumeric())
+                        && !number.is_empty()
+                        && number.chars().all(|c| c.is_ascii_digit())
+                })
                 .ok_or_else(|| unreadable(flight))?;
             segments.push(serde_json::json!({
                 "direction": if index == 0 { "OUTBOUND" } else { "INBOUND" },
@@ -187,7 +203,7 @@ impl NuiteeClient {
         // Not an API error in the usual sense: the account simply has no
         // links left to give, so the traveller is told that instead.
         if status == reqwest::StatusCode::PAYMENT_REQUIRED {
-            return Err(NuiteeError::Refused("Nuitee's allowance of booking links is used up".to_string()));
+            return Err(NuiteeError::OutOfLinks);
         }
         if !status.is_success() {
             return Err(NuiteeError::Api {
@@ -198,7 +214,7 @@ impl NuiteeClient {
         let parsed: LinksResponse = serde_json::from_str(&text).map_err(|e| NuiteeError::Decode {
             detail: format!("{e}; body: {}", text.chars().take(200).collect::<String>()),
         })?;
-        Ok(parsed.data.unwrap_or_default().into_iter().filter_map(link).collect())
+        Ok(parsed.data.unwrap_or_default().into_iter().filter_map(link).take(MAX_LINKS).collect())
     }
 
     /// The `POST /flights/rates` body. `flex_days` is ignored: the caller
@@ -296,9 +312,12 @@ fn flight(value: serde_json::Value, asked_currency: &str) -> Option<Flight> {
     // a free flight, and either would sort straight to the top of a merge.
     let price = display.total.filter(|p| p.is_finite() && *p > 0.0)?;
     let currency = display.currency.filter(|c| !c.trim().is_empty())?;
-    if !currency.eq_ignore_ascii_case(asked_currency) {
+    if !currency.trim().eq_ignore_ascii_case(asked_currency.trim()) {
         return None;
     }
+    // Written as it was asked for: every comparison downstream is exact,
+    // and "eur" beside Duffel's "EUR" would be two currencies.
+    let currency = asked_currency.trim().to_ascii_uppercase();
     let segments = raw.segments.unwrap_or_default();
     if segments.is_empty() {
         return None;
@@ -338,13 +357,17 @@ fn flight(value: serde_json::Value, asked_currency: &str) -> Option<Flight> {
     if !inbound.is_empty() {
         legs.push(leg("INBOUND", &inbound, &durations));
     }
+    // Rows are told apart by id, in the ranking and in what a conversation
+    // was shown: a journey with nothing to call it by would share an id
+    // with the next such one, and a link could be asked for the wrong one.
+    let offer_id = short_id(raw.journey_key.as_deref(), offer.offer_id.as_deref())?;
     let baggage = offer.baggage.as_ref();
     let included: &[RawIncludedBag] = baggage.and_then(|b| b.included.as_deref()).unwrap_or(&[]);
     let has_carry_on = baggage.and_then(|b| b.has_carry_on_bag);
     let has_checked = baggage.and_then(|b| b.has_checked_bag);
     let total_minutes = raw.total_duration.and_then(|d| d.minutes);
     Some(Flight {
-        offer_id: short_id(raw.journey_key.as_deref(), offer.offer_id.as_deref()),
+        offer_id,
         source: Source::Nuitee,
         // Live in Nuitee's own system, payable only through its own
         // checkout, which Scout does not have — a constant, not parsed.
@@ -370,14 +393,11 @@ const PARTY_MARK: char = '.';
 /// its link; the link is asked by flights and times and needs no offer id.
 /// So the row goes by the journey's short key, and by a cut of the offer id
 /// only where there is no key.
-fn short_id(journey_key: Option<&str>, offer_id: Option<&str>) -> String {
+fn short_id(journey_key: Option<&str>, offer_id: Option<&str>) -> Option<String> {
     let clean = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect::<String>();
     let key = journey_key.map(clean).filter(|k| !k.is_empty());
     let cut = offer_id.map(clean).filter(|k| !k.is_empty());
-    match key.or(cut) {
-        Some(id) => format!("nt_{id}"),
-        None => String::new(),
-    }
+    key.or(cut).map(|id| format!("nt_{id}"))
 }
 
 /// The first segment's carrier name, or its code when the name is empty.
@@ -520,8 +540,8 @@ fn unreadable(flight: &Flight) -> NuiteeError {
 /// not an https page with no userinfo.
 fn link(raw: RawLink) -> Option<AirlineLink> {
     let price = raw.price?;
-    let amount = price.amount?;
-    let currency = price.currency.filter(|c| !c.trim().is_empty())?;
+    let amount = price.amount.filter(|a| a.is_finite() && *a > 0.0)?;
+    let currency = price.currency.filter(|c| !c.trim().is_empty())?.trim().to_ascii_uppercase();
     let url = raw.url.filter(|u| !u.trim().is_empty())?;
     let parsed = url::Url::parse(url.trim()).ok()?;
     if parsed.scheme() != "https" {
@@ -554,9 +574,15 @@ async fn read_body(resp: reqwest::Response) -> Result<(reqwest::StatusCode, Stri
     {
         check_body_size(len)?;
     }
-    let bytes = resp.bytes().await?;
-    check_body_size(bytes.len() as u64)?;
-    let text = String::from_utf8(bytes.to_vec()).map_err(|_| NuiteeError::Decode {
+    // Counted as it arrives: an answer with no length stated would
+    // otherwise be held whole before anything looked at its size.
+    let mut resp = resp;
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        check_body_size((bytes.len() + chunk.len()) as u64)?;
+        bytes.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8(bytes).map_err(|_| NuiteeError::Decode {
         detail: "the response body is not valid UTF-8".to_string(),
     })?;
     Ok((status, text))
@@ -1292,6 +1318,70 @@ mod tests {
         assert_eq!(links[0].fare_name.as_deref(), Some("Basic"));
         assert_eq!(links[0].price, 120.5);
         assert_eq!(links[0].currency, "EUR");
+    }
+
+    #[tokio::test]
+    async fn a_body_that_states_no_length_is_cut_off_as_it_arrives() {
+        // Served by hand, chunked, so there is no content-length to refuse
+        // early: the limit has to hold while the body is still coming.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut asked = [0u8; 4096];
+            let _ = socket.read(&mut asked).await;
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n").await;
+            let piece = vec![b'x'; 1024 * 1024];
+            for _ in 0..12 {
+                if socket.write_all(format!("{:x}\r\n", piece.len()).as_bytes()).await.is_err() {
+                    return;
+                }
+                if socket.write_all(&piece).await.is_err() || socket.write_all(b"\r\n").await.is_err() {
+                    return;
+                }
+            }
+            let _ = socket.write_all(b"0\r\n\r\n").await;
+        });
+        let resp = reqwest::Client::new().get(format!("http://{addr}/")).send().await.unwrap();
+        assert!(resp.headers().get(reqwest::header::CONTENT_LENGTH).is_none());
+        let refused = read_body(resp).await.unwrap_err();
+        assert!(matches!(refused, NuiteeError::Decode { .. }), "{refused}");
+    }
+
+    #[test]
+    fn a_row_goes_by_its_journeys_short_key_and_carries_its_party() {
+        let flights = parse_rates(include_str!("nuitee_fixtures/return_direct.json"), "EUR").unwrap();
+        assert_eq!(flights[0].offer_id, "nt_5735fc2ce51b670b");
+        // `search` adds the party; read back, it is the number asked for.
+        assert_eq!(NuiteeClient::party_of("nt_5735fc2ce51b670b.2"), 2);
+        // Anything else is one adult: no suffix, nonsense, or a party no
+        // search could have been for.
+        for odd in ["nt_5735fc2ce51b670b", "nt_x.", "nt_x.0", "nt_x.12", "nt_x.two", ""] {
+            assert_eq!(NuiteeClient::party_of(odd), 1, "{odd:?}");
+        }
+    }
+
+    #[test]
+    fn a_journey_with_nothing_to_call_it_by_is_dropped() {
+        // Two of them would share an id, and a link could then be asked
+        // for the wrong one.
+        let mut body: serde_json::Value =
+            serde_json::from_str(include_str!("nuitee_fixtures/return_direct.json")).unwrap();
+        let mut nameless = body["data"][0]["journeys"][0].clone();
+        nameless.as_object_mut().unwrap().remove("journeyKey");
+        nameless["cheapestOffer"].as_object_mut().unwrap().remove("offerId");
+        nameless["offers"] = json!([]);
+        body["data"][0]["journeys"].as_array_mut().unwrap().push(nameless);
+        let flights = parse_rates(&body.to_string(), "EUR").unwrap();
+        assert_eq!(flights.len(), 1);
+    }
+
+    #[test]
+    fn a_currency_is_kept_as_it_was_asked_for_however_the_answer_spells_it() {
+        let body = include_str!("nuitee_fixtures/return_direct.json").replace("\"EUR\"", "\"eur\"");
+        let flights = parse_rates(&body, "eur").unwrap();
+        assert_eq!(flights[0].currency, "EUR");
     }
 
     #[tokio::test]

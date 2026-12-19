@@ -1726,40 +1726,58 @@ fn dedupe_itineraries(rows: &mut Vec<Flight>, notes: &mut Vec<String>, currency:
         };
         // Sorted by price, so the earlier row is the cheaper one. It only
         // loses its place to a copy of higher standing.
-        let (winner, loser) = if rows[index].price_status.standing() > rows[*kept].price_status.standing() {
-            let previous = *kept;
-            *kept = index;
-            (index, previous)
+        let loser = if rows[index].price_status.standing() > rows[*kept].price_status.standing() {
+            std::mem::replace(kept, index)
         } else {
-            (*kept, index)
+            index
         };
-        if rows[winner].price_status.standing() > rows[loser].price_status.standing() {
-            let article = |status: PriceStatus| match status {
-                PriceStatus::Approximate | PriceStatus::Unconfirmed => "an",
-                PriceStatus::Bookable | PriceStatus::Live => "a",
-            };
-            let kept_for = if rows[winner].price_status.is_bookable() {
-                "the price that can be paid"
-            } else {
-                "the firmer of the two prices"
-            };
-            notes.push(format!(
-                "{} is quoted at {:.2} {currency} by {} as {} {} fare and {:.2} \
-                 {currency} by {} as {} {} one — the same flights, so it is listed once at \
-                 {kept_for}; mention the cheaper quote only as a reason to check \
-                 the airline directly",
-                rows[winner].airline,
-                rows[loser].price,
-                provider(rows[loser].source),
-                article(rows[loser].price_status),
-                rows[loser].price_status.word(),
-                rows[winner].price,
-                provider(rows[winner].source),
-                article(rows[winner].price_status),
-                rows[winner].price_status.word(),
-            ));
-        }
         drop_at.push(loser);
+    }
+
+    // One note a journey, written once every copy has been seen: with
+    // three copies a note written pair by pair names a price as kept that
+    // the third copy then displaces. It names the cheapest copy the kept
+    // one outranks, which is the quote a traveller might otherwise chase.
+    for (key, kept) in &seen {
+        let winner = &rows[*kept];
+        let Some(loser) = drop_at
+            .iter()
+            .map(|index| &rows[*index])
+            .filter(|row| itinerary_key(row).as_deref() == Some(key.as_str()))
+            .filter(|row| row.price_status.standing() < winner.price_status.standing())
+            .min_by(|a, b| a.price.total_cmp(&b.price))
+        else {
+            continue;
+        };
+        let article = |status: PriceStatus| match status {
+            PriceStatus::Approximate | PriceStatus::Unconfirmed => "an",
+            PriceStatus::Bookable | PriceStatus::Live => "a",
+        };
+        let kept_for = if winner.price_status.is_bookable() {
+            "the price that can be paid"
+        } else {
+            "the firmer of the two prices"
+        };
+        // Only a quote that is in fact cheaper is a reason to look further.
+        let chase = if loser.price < winner.price {
+            "; mention the cheaper quote only as a reason to check the airline directly"
+        } else {
+            ""
+        };
+        notes.push(format!(
+            "{} is quoted at {:.2} {currency} by {} as {} {} fare and {:.2} \
+             {currency} by {} as {} {} one — the same flights, so it is listed once at \
+             {kept_for}{chase}",
+            winner.airline,
+            loser.price,
+            provider(loser.source),
+            article(loser.price_status),
+            loser.price_status.word(),
+            winner.price,
+            provider(winner.source),
+            article(winner.price_status),
+            winner.price_status.word(),
+        ));
     }
 
     drop_at.sort_unstable();
@@ -1767,6 +1785,30 @@ fn dedupe_itineraries(rows: &mut Vec<Flight>, notes: &mut Vec<String>, currency:
     for index in drop_at.into_iter().rev() {
         rows.remove(index);
     }
+}
+
+/// One copy of each journey: the one of highest standing, and the cheaper
+/// of two that stand alike. For a caller that picks one fare and shows no
+/// list, so that a quote which cannot be paid never stands in for a copy
+/// of the same flights that can.
+pub(crate) fn firmest_copies(flights: Vec<Flight>) -> Vec<Flight> {
+    let mut kept: Vec<Flight> = Vec::new();
+    for flight in flights {
+        let twin = itinerary_key(&flight)
+            .and_then(|key| kept.iter().position(|other| itinerary_key(other).as_deref() == Some(key.as_str())));
+        match twin {
+            Some(at) => {
+                let (new, old) = (&flight, &kept[at]);
+                let firmer = new.price_status.standing() > old.price_status.standing();
+                let alike = new.price_status.standing() == old.price_status.standing();
+                if firmer || (alike && new.price < old.price) {
+                    kept[at] = flight;
+                }
+            }
+            None => kept.push(flight),
+        }
+    }
+    kept
 }
 
 /// What makes two offers the same journey: the marketing flight numbers, in
@@ -2113,6 +2155,39 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].source, Source::Duffel);
         assert!(ranked.notes.iter().any(|n| n.contains("a live fare") && n.contains("can be paid")), "{:?}", ranked.notes);
+    }
+
+    #[test]
+    fn three_copies_of_a_journey_leave_one_row_and_one_true_note() {
+        // Ignav 90, Nuitee 95, Duffel 100, all the same flights. The row is
+        // Duffel's, and the one note names what was kept and the cheapest
+        // quote it outranks; nothing says the journey is listed at 95.
+        let copies = vec![
+            with_leg(approximate("i", 90.0), &["KL1693"], "2026-09-15T10:00:00"),
+            with_leg(live("n", 95.0), &["KL1693"], "2026-09-15T10:00:00"),
+            with_leg(flight("d", 100.0, "EUR", Some(300)), &["KL1693"], "2026-09-15T10:00:00"),
+        ];
+        let firmest = firmest_copies(copies.clone());
+        assert_eq!(firmest.len(), 1);
+        assert_eq!(firmest[0].source, Source::Duffel);
+
+        let ranked = rank(copies).unwrap();
+        assert_eq!(ranked.picks.all().len(), 1);
+        let same: Vec<&String> = ranked.notes.iter().filter(|n| n.contains("the same flights")).collect();
+        assert_eq!(same.len(), 1, "{same:?}");
+        assert!(same[0].contains("90.00") && same[0].contains("100.00") && same[0].contains("can be paid"), "{same:?}");
+        assert!(!same[0].contains("95.00"), "{same:?}");
+    }
+
+    #[test]
+    fn of_two_copies_that_stand_alike_the_cheaper_is_kept_and_nothing_is_said() {
+        let dear = with_leg(approximate("a", 120.0), &["HV1"], "2026-09-15T08:00:00");
+        let cheap = with_leg(approximate("b", 110.0), &["HV1"], "2026-09-15T08:00:00");
+        let firmest = firmest_copies(vec![dear.clone(), cheap.clone()]);
+        assert_eq!(firmest.len(), 1);
+        assert_eq!(firmest[0].offer_id, "b");
+        let ranked = rank(vec![dear, cheap]).unwrap();
+        assert!(!ranked.notes.iter().any(|n| n.contains("the same flights")), "{:?}", ranked.notes);
     }
 
     #[test]

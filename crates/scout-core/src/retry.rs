@@ -253,6 +253,7 @@ mod tests {
             ("perplexity", include_str!("tools/perplexity.rs")),
             ("duffel", include_str!("tools/duffel.rs")),
             ("ignav", include_str!("tools/ignav.rs")),
+            ("nuitee", include_str!("tools/nuitee.rs")),
             ("ebay", include_str!("tools/ebay.rs")),
             ("bol", include_str!("tools/bol.rs")),
             ("marktplaats", include_str!("tools/marktplaats.rs")),

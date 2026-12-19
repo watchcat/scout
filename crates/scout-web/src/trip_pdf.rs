@@ -721,7 +721,7 @@ fn item_when(item: &TripItem) -> String {
 /// surfaces disagreeing about one leg.
 fn fare(candidate: &TripCandidate) -> (String, &'static str) {
     let from_mail = candidate.source.as_deref() == Some("email");
-    let from_ignav = candidate.source.as_deref() == Some("ignav");
+    let from_ignav = not_payable_as_stated(candidate.source.as_deref());
     let qualifier = match (from_mail, from_ignav) {
         (true, _) => "paid",
         (_, true) => "estimate when saved",
@@ -747,6 +747,13 @@ fn fare(candidate: &TripCandidate) -> (String, &'static str) {
     }
 }
 
+/// Whether a saved fare is said with "from": Ignav's is a fare seen
+/// elsewhere, and Nuitee's is one only its own checkout charges. The page
+/// draws the same line in `savedFareQualifier`.
+fn not_payable_as_stated(source: Option<&str>) -> bool {
+    matches!(source, Some("ignav" | "nuitee"))
+}
+
 fn saved_total(plan: &Plan) -> Option<String> {
     let mut currency: Option<&str> = None;
     let mut total = 0.0;
@@ -762,7 +769,7 @@ fn saved_total(plan: &Plan) -> Option<String> {
         }
         currency = Some(next);
         total += price;
-        approximate |= candidate.source.as_deref() == Some("ignav");
+        approximate |= not_payable_as_stated(candidate.source.as_deref());
     }
     let currency = currency?;
     let amount = match currency {

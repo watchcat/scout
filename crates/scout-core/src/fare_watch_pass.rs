@@ -259,6 +259,10 @@ impl ExactFares for MergedExact {
         // as in every ranking.
         let wanted = currency.to_uppercase();
         flights.retain(|flight| flight.currency.to_uppercase() == wanted);
+        // One copy of each journey, the firmest: a quote that cannot be
+        // paid must not end a watch in place of a payable copy of the same
+        // flights, as it could not top the list in a search.
+        let mut flights = crate::tools::duffel::firmest_copies(flights);
         // The lowest fare wins; on a tie the traveller leaves earliest.
         flights.sort_by(|a, b| {
             a.price.total_cmp(&b.price).then_with(|| {
@@ -789,6 +793,11 @@ async fn confirm_one<E: ExactFares>(
         }
     };
     bill(store, watch.account_id).await;
+    // The same search reached Nuitee where it is one of the pair, and
+    // `/stat` counts what was asked of it apart.
+    if exact.name().contains("nuitee") {
+        crate::tools::duffel::note_request(store.clone(), watch.account_id, Store::NUITEE_SEARCH).await;
+    }
     found
 }
 

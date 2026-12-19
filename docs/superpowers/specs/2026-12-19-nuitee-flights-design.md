@@ -184,6 +184,56 @@ fare watch already does.
   `nuitee`.
 - A live check with the sandbox key behind the user's word, as for Ignav.
 
+## Changed while it was built
+
+- **A row goes by a short id, not by Nuitee's offer id.** The offer id is
+  some four hundred characters, and a model has to carry a row's id across
+  a turn to ask for its link. The link is asked by flights and times and
+  needs no offer id, so a row is `nt_<journeyKey>.<adults>`: the journey's
+  own short key, and the party, which nothing else remembers a turn later.
+  A journey with neither a key nor an offer id is dropped.
+- **`/stat` counts; it prices only Nuitee's searches.** Requests are listed
+  under "Nuitee searches", with the total at €0.005 each, and "Nuitee link
+  requests" with no price. Both kinds are left out of the headline count of
+  requests, which counts what people asked.
+- **A watch's `confirmed_by` is the pair's name**, `ignav+nuitee` or
+  `duffel+ignav+nuitee`, not `nuitee`: the confirming search is the merged
+  one and the watch records who was asked.
+- **A watch takes the firmest copy of a journey before the cheapest.** Of
+  the same flights quoted by two providers, the one of higher standing is
+  the one a hit can be made on, as in a search.
+- **No link is fetched for a watch's Nuitee hit.** Eleven seconds and a
+  draw on the allowance, for a page with a price of its own.
+- **The duplicate note is written once a journey**, after every copy is
+  seen. Written pair by pair, three copies of one journey produced a note
+  naming a price as kept that the third copy then displaced.
+- **The provider's spelling of a currency is not kept**; the asked code is,
+  in capitals, because every comparison after the parser is exact.
+- **The body limit is held as the body arrives**, not after it is read.
+- **An allowance spent (402) is its own error**, counted as a request.
+- **A saved Nuitee fare says "from"** on the trip page and in the PDF, as
+  an Ignav one does. Review found it shown as a plain price.
+- **`self_transfer`** is read from the airports of consecutive segments,
+  which is what `changeAirport` states.
+
+## Known gaps
+
+- **A day's cheapest in a flexible window names no status.** It is the
+  lowest price any provider gave for the day, as it was with Ignav, and
+  with Nuitee it will often be a price that cannot be paid here.
+- **A re-priced trip total names no status** either, and a segment only
+  Nuitee still sells is re-priced at Nuitee's figure with no seller link.
+- **With a Duffel booking fee set**, the reply is told every price
+  includes it. Nuitee's do not, as Ignav's never did.
+- **Nuitee returns so many rows that it usually decides the currency** a
+  search is ranked in. Where Ignav answers in another one (no country known
+  gives dollars), its rows are dropped.
+- **A retried request is recorded once**, though it may be three.
+- **No test builds an install with only a Nuitee key** end to end; the gate
+  it rests on is tested.
+- The calendar shadow's record of the cheapest exact fare now includes
+  Nuitee's, with no marker of the change.
+
 ## Out of scope
 
 Booking through Nuitee; the ±3-day matrix (it needs enabling by support and

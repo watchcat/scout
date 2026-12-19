@@ -862,7 +862,9 @@ export function savedFareQualifier(source) {
   // moved since: the preamble defines it as the total actually paid, and
   // "when saved" would hedge a number there is nothing tentative about.
   if (from === 'email') return { prefix: '', note: 'paid' }
-  return from === 'ignav'
+  // Neither is a price that could be paid as stated: Ignav's is a fare
+  // seen elsewhere, Nuitee's is one only its own checkout charges.
+  return from === 'ignav' || from === 'nuitee'
     ? { prefix: 'from ', note: 'estimate when saved' }
     : { prefix: '', note: 'when saved' }
 }

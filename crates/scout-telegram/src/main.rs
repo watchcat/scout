@@ -199,6 +199,33 @@ async fn main() -> Result<()> {
     // Backups belong to core, not to this channel: they must keep happening
     // whether or not Telegram is running.
     tokio::spawn(core.clone().run_maintenance());
+    if let Some(interval) = core.esim_sync_interval() {
+        let core_esim = core.clone();
+        tracing::info!(hours = interval.as_secs() / 3600, "spawning periodic eSIM catalog sync");
+        tokio::spawn(async move {
+            loop {
+                let outcomes = core_esim.sync_esim_catalog().await;
+                for o in outcomes {
+                    match o.result {
+                        Ok(sum) => tracing::info!(
+                            provider = %o.provider_id,
+                            source = %o.source_kind,
+                            upserted = sum.plans_upserted,
+                            deactivated = sum.plans_deactivated,
+                            "periodic eSIM sync succeeded"
+                        ),
+                        Err(err) => tracing::warn!(
+                            provider = %o.provider_id,
+                            source = %o.source_kind,
+                            error = %err,
+                            "periodic eSIM sync failed"
+                        ),
+                    }
+                }
+                tokio::time::sleep(interval).await;
+            }
+        });
+    }
 
     // The web front door. Same process as the bot because DuckDB is
     // single-writer; W4 is where it moves out. A failure here must not stop

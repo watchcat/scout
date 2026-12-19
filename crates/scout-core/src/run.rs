@@ -436,13 +436,19 @@ async fn run_with(
     // Guard against links the model wrote but never saw: an invented Amazon
     // /dp/<ASIN> URL reads as a real product page and answers 404. One repair
     // turn, then scrub whatever is still dead.
-    let dead = crate::links::dead_links_in(&core.deps.web, &reply).await;
+    let skip_hosts: Vec<String> = core
+        .deps
+        .esim
+        .as_ref()
+        .map(|e| e.affiliates.skip_probe_hosts().into_iter().collect())
+        .unwrap_or_default();
+    let dead = crate::links::dead_links_in_skipping(&core.deps.web, &reply, &skip_hosts).await;
     if !dead.is_empty() {
         tracing::warn!(?dead, conversation_id, "dead links in reply; asking the agent to correct it");
         observer.event("dead links in reply; asking the agent to correct it", false);
         let note = crate::links::repair_prompt(&dead);
         reply = strip_thinking(&model_call(observer, chat_counted(&agent, note, &mut history, observer).await)?);
-        let still_dead = crate::links::dead_links_in(&core.deps.web, &reply).await;
+        let still_dead = crate::links::dead_links_in_skipping(&core.deps.web, &reply, &skip_hosts).await;
         if !still_dead.is_empty() {
             tracing::warn!(?still_dead, conversation_id, "dead links survived the correction; stripping");
             observer.event("dead links survived the correction; stripping", true);

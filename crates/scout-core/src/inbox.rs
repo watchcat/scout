@@ -16,7 +16,7 @@ pub use crate::store::{DocumentState, MailGone, MailPart, MailToWork, MAIL_ATTEM
 /// to reach an operator, and the product's own name.
 pub const RESERVED_HANDLES: &[&str] = &[
     "postmaster", "abuse", "admin", "hello", "noreply", "no-reply", "support", "info", "scout",
-    "security", "webmaster",
+    "security", "webmaster", "esim",
 ];
 
 /// Lowercase `a-z0-9.`, 3–30 chars, no leading/trailing dot, not reserved.

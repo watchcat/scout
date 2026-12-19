@@ -1,0 +1,262 @@
+# Starter curated eSIM catalog for Goodscout.
+# Prices below are example starter entries — verify and refresh via partner APIs
+# or manual review before production rollout.
+
+[[providers]]
+id = "airalo"
+name = "Airalo"
+homepage = "https://www.airalo.com"
+
+[[providers]]
+id = "saily"
+name = "Saily"
+homepage = "https://saily.com"
+
+[[providers]]
+id = "nomad"
+name = "Nomad"
+homepage = "https://www.getnomad.app"
+
+[[providers]]
+id = "ubigi"
+name = "Ubigi"
+homepage = "https://cellulardata.ubigi.com"
+
+[[providers]]
+id = "yesim"
+name = "Yesim"
+homepage = "https://yesim.app"
+
+[[providers]]
+id = "orange"
+name = "Orange Travel"
+homepage = "https://travel.orange.com"
+
+# --- Japan ---
+[[plans]]
+provider_id = "saily"
+external_id = "jp-5gb-30d"
+name = "Japan 5 GB"
+scope = "local"
+countries = ["JP"]
+data_gb = 5.0
+validity_days = 30
+price = 8.99
+currency = "USD"
+url = "https://saily.com/esim-japan/"
+verified_at = "2026-12-19"
+
+[[plans]]
+provider_id = "saily"
+external_id = "jp-10gb-30d"
+name = "Japan 10 GB"
+scope = "local"
+countries = ["JP"]
+data_gb = 10.0
+validity_days = 30
+price = 15.99
+currency = "USD"
+url = "https://saily.com/esim-japan/"
+verified_at = "2026-12-19"
+
+[[plans]]
+provider_id = "ubigi"
+external_id = "jp-10gb-30d"
+name = "Japan 10 GB"
+scope = "local"
+countries = ["JP"]
+data_gb = 10.0
+validity_days = 30
+price = 17.00
+currency = "USD"
+url = "https://cellulardata.ubigi.com/data-plans-and-coverage/ubigi-esim-data-plans/?destination=jpn"
+verified_at = "2026-12-19"
+
+[[plans]]
+provider_id = "airalo"
+external_id = "jp-10gb-30d"
+name = "Moshi Moshi 10 GB"
+scope = "local"
+countries = ["JP"]
+data_gb = 10.0
+validity_days = 30
+price = 18.00
+currency = "USD"
+url = "https://www.airalo.com/japan-esim"
+verified_at = "2026-12-19"
+
+[[plans]]
+provider_id = "yesim"
+external_id = "jp-unlim-15d"
+name = "Japan Unlimited 15 Days"
+scope = "local"
+countries = ["JP"]
+unlimited = true
+throttle_note = "Fair-use speed throttling may apply after high daily usage."
+validity_days = 15
+price = 39.00
+currency = "USD"
+url = "https://yesim.app/country/japan/"
+verified_at = "2026-12-19"
+
+# --- South Korea ---
+[[plans]]
+provider_id = "nomad"
+external_id = "kr-5gb-30d"
+name = "South Korea 5 GB"
+scope = "local"
+countries = ["KR"]
+data_gb = 5.0
+validity_days = 30
+price = 11.00
+currency = "USD"
+url = "https://www.getnomad.app/south-korea-esim"
+verified_at = "2026-12-19"
+
+[[plans]]
+provider_id = "saily"
+external_id = "kr-10gb-30d"
+name = "South Korea 10 GB"
+scope = "local"
+countries = ["KR"]
+data_gb = 10.0
+validity_days = 30
+price = 19.99
+currency = "USD"
+url = "https://saily.com/esim-south-korea/"
+verified_at = "2026-12-19"
+
+# --- Thailand & Singapore ---
+[[plans]]
+provider_id = "saily"
+external_id = "th-10gb-30d"
+name = "Thailand 10 GB"
+scope = "local"
+countries = ["TH"]
+data_gb = 10.0
+validity_days = 30
+price = 9.99
+currency = "USD"
+url = "https://saily.com/esim-thailand/"
+verified_at = "2026-12-19"
+
+[[plans]]
+provider_id = "nomad"
+external_id = "sg-10gb-30d"
+name = "Singapore 10 GB"
+scope = "local"
+countries = ["SG"]
+data_gb = 10.0
+validity_days = 30
+price = 13.00
+currency = "USD"
+url = "https://www.getnomad.app/singapore-esim"
+verified_at = "2026-12-19"
+
+# --- Asia Regional ---
+[[plans]]
+provider_id = "airalo"
+external_id = "asialink-10gb-30d"
+name = "Asialink 10 GB"
+scope = "regional"
+region = "Asia"
+data_gb = 10.0
+validity_days = 30
+price = 37.00
+currency = "USD"
+url = "https://www.airalo.com/asia-esim"
+verified_at = "2026-12-19"
+
+# --- Europe Regional (Data-only & Voice+SMS) ---
+[[plans]]
+provider_id = "saily"
+external_id = "eu-10gb-30d"
+name = "Europe 10 GB"
+scope = "regional"
+region = "Europe"
+data_gb = 10.0
+validity_days = 30
+price = 19.99
+currency = "USD"
+url = "https://saily.com/esim-europe/"
+verified_at = "2026-12-19"
+
+[[plans]]
+provider_id = "orange"
+external_id = "holiday-eu-12gb-14d"
+name = "Orange Holiday Europe 12 GB + Calls & SMS"
+scope = "regional"
+region = "Europe"
+data_gb = 12.0
+validity_days = 14
+has_voice = true
+voice_minutes = 30
+voice_note = "Unlimited calls in Europe + 30 min international"
+has_sms = true
+sms_count = 200
+has_phone_number = true
+price = 19.99
+currency = "EUR"
+url = "https://travel.orange.com/en/buy-a-sim/offers/europe"
+verified_at = "2026-12-19"
+
+# --- Turkey ---
+[[plans]]
+provider_id = "nomad"
+external_id = "tr-5gb-30d"
+name = "Turkey 5 GB"
+scope = "local"
+countries = ["TR"]
+data_gb = 5.0
+validity_days = 30
+price = 7.50
+currency = "USD"
+url = "https://www.getnomad.app/turkey-esim"
+verified_at = "2026-12-19"
+
+# --- United States & United Kingdom ---
+[[plans]]
+provider_id = "saily"
+external_id = "us-10gb-30d"
+name = "United States 10 GB"
+scope = "local"
+countries = ["US"]
+data_gb = 10.0
+validity_days = 30
+price = 22.99
+currency = "USD"
+url = "https://saily.com/esim-united-states/"
+verified_at = "2026-12-19"
+
+[[plans]]
+provider_id = "saily"
+external_id = "gb-10gb-30d"
+name = "United Kingdom 10 GB"
+scope = "local"
+countries = ["GB"]
+data_gb = 10.0
+validity_days = 30
+price = 14.99
+currency = "USD"
+url = "https://saily.com/esim-united-kingdom/"
+verified_at = "2026-12-19"
+
+# --- Global (Data + Voice/SMS) ---
+[[plans]]
+provider_id = "airalo"
+external_id = "discover-plus-10gb-30d"
+name = "Discover+ Global 10 GB + Calls & SMS"
+scope = "global"
+region = "Global"
+data_gb = 10.0
+validity_days = 30
+has_voice = true
+voice_minutes = 100
+voice_note = "100 min calls + global phone number"
+has_sms = true
+sms_count = 100
+has_phone_number = true
+price = 59.00
+currency = "USD"
+url = "https://www.airalo.com/global-esim"
+verified_at = "2026-12-19"

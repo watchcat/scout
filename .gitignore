@@ -10,3 +10,6 @@
 
 # The routes file an operator fills in; the example beside it is the tracked one.
 deploy/llm.toml
+# Runtime eSIM provider config and curated catalog; the .example.toml files beside them are tracked.
+deploy/esim.toml
+deploy/esim-catalog.toml

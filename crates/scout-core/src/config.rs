@@ -40,6 +40,9 @@ pub struct Config {
     /// looked up. Unset, the routes are the ones the variables above
     /// describe. Not `pub`: it holds keys, and no channel needs it.
     pub(crate) llm: Option<crate::llm::Layout>,
+    /// `ESIM_CONFIG`: optional TOML configuration for the deterministic eSIM
+    /// catalog, FX rates, sync adapters, and affiliate URL rules.
+    pub esim: Option<crate::esim::config::EsimConfig>,
     pub kagi_api_key: String,
     /// Perplexity Search API key; without it search runs on Kagi alone.
     pub perplexity_api_key: Option<String>,
@@ -277,6 +280,17 @@ impl Config {
             None => None,
         };
 
+        let esim = match non_empty("ESIM_CONFIG") {
+            Some(path) => {
+                let p = std::path::Path::new(&path);
+                let raw = std::fs::read_to_string(p)
+                    .with_context(|| format!("reading ESIM_CONFIG at {}", p.display()))?;
+                let base_dir = p.parent().filter(|d| !d.as_os_str().is_empty());
+                Some(crate::esim::config::EsimConfig::from_str_with_env(&raw, base_dir, &get)?)
+            }
+            None => None,
+        };
+
         Ok(Self {
             telegram_bot_token: required("TELEGRAM_BOT_TOKEN")?,
             allowed_user_ids,
@@ -287,6 +301,7 @@ impl Config {
             llm_model,
             side_llm,
             llm,
+            esim,
             kagi_api_key: required("KAGI_API_KEY")?,
             perplexity_api_key: non_empty("PERPLEXITY_API_KEY"),
             db_path: get("SCOUT_DB_PATH").unwrap_or_else(|| "scout.duckdb".to_string()),

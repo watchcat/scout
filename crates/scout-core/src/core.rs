@@ -223,6 +223,30 @@ impl Core {
 
         let web = crate::net_guard::OpenWeb::new(Duration::from_secs(30))?;
         let http_for_ignav = http.clone();
+        let esim = cfg.esim.clone().map(std::sync::Arc::new);
+        if let Some(ref esim_cfg) = esim {
+            let outcomes = crate::esim::sync::sync_file_sources(esim_cfg, &store);
+            for o in &outcomes {
+                match &o.result {
+                    Ok(sum) => tracing::info!(
+                        provider = %o.provider_id,
+                        upserted = sum.plans_upserted,
+                        deactivated = sum.plans_deactivated,
+                        "eSIM file catalog synced"
+                    ),
+                    Err(err) => tracing::warn!(
+                        provider = %o.provider_id,
+                        error = %err,
+                        "eSIM file catalog sync failed"
+                    ),
+                }
+            }
+        }
+        tracing::info!(
+            esim_enabled = esim.is_some(),
+            remote_sources = esim.as_ref().is_some_and(|e| e.has_remote_sources()),
+            "eSIM catalog"
+        );
         let deps = AgentDeps {
             gateway,
             sessions,
@@ -249,6 +273,7 @@ impl Core {
                     crate::tools::ignav::IGNAV_API_BASE.to_string(),
                 )
             }),
+            esim,
         };
 
         let geocoder = crate::geo::Geocoder::new(reqwest::Client::new(), &cfg.nominatim_base_url, cfg.nominatim_email.as_deref());
@@ -288,6 +313,29 @@ impl Core {
     /// For the start-up log line.
     pub fn schema_version(&self) -> anyhow::Result<i64> {
         self.deps.store.schema_version()
+    }
+
+    /// Periodic sync cadence for remote eSIM catalog sources, or `None` when
+    /// `ESIM_CONFIG` is unset or defines only local file sources.
+    pub fn esim_sync_interval(&self) -> Option<Duration> {
+        let esim = self.deps.esim.as_deref()?;
+        if !esim.has_remote_sources() {
+            return None;
+        }
+        Some(Duration::from_secs(esim.sync_interval_hours.saturating_mul(3600)))
+    }
+
+    /// Run all configured eSIM catalog adapters (local files and remote APIs/feeds).
+    pub async fn sync_esim_catalog(&self) -> Vec<crate::esim::sync::SyncOutcome> {
+        let Some(ref esim) = self.deps.esim else {
+            return Vec::new();
+        };
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let store = std::sync::Arc::new(self.deps.store.clone());
+        crate::esim::sync::sync_all(esim, store, &client).await
     }
 
     /// Founders, admins and the cap, for the same log line.

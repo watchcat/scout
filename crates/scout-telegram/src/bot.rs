@@ -1151,7 +1151,8 @@ and best_per_unit, using its numbers verbatim. Keep enough turns free to do it: 
 first, open at most 3 pages, then compare. The one exception: if the user is asking to be \
 told later, when a price falls to or under an amount they name ('tell me when it is cheaper \
 than 300'), that is a request for watch_price and none of the above applies - no search and \
-no comparison are needed for it.";
+no comparison are needed for it. Likewise, if the user is asking for a travel eSIM and \
+search_esims is available, use search_esims instead of compare_prices.";
 
 fn looks_like_price_request(text: &str) -> bool {
     let text = text.to_lowercase();
@@ -2227,6 +2228,10 @@ mod tests {
         for said in ["to be told later", "watch_price", "none of the above applies", "no search and no comparison"] {
             assert!(exception.contains(said), "the exception does not say {said:?}: {exception}");
         }
+        assert!(
+            exception.contains("search_esims"),
+            "the exception must route travel eSIM requests to search_esims: {exception}"
+        );
         // And for the request it was written for it says what it said,
         // under the marker that keeps it out of the person's transcript.
         let order = format!(

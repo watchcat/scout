@@ -1,0 +1,75 @@
+# Example Goodscout eSIM provider configuration.
+# Point ESIM_CONFIG at a copy of this file (e.g. ESIM_CONFIG=/etc/scout-esim/esim.toml).
+
+[settings]
+default_currency = "USD"
+stale_after_days = 14
+max_bundle_plans = 4
+# Emit a multi-plan bundle over a single regional/global eSIM only when it saves
+# at least $1.00 OR at least 5%.
+bundle_min_saving_amount = 1.0
+bundle_min_saving_pct = 5
+# Background sync cadence for remote API/feed sources (hours).
+sync_interval_hours = 12
+
+[fx]
+# Static FX table (USD per 1 unit of currency) used to normalize multi-currency plans.
+as_of = "2026-12-19"
+USD = 1.0
+EUR = 1.08
+GBP = 1.27
+CHF = 1.13
+CAD = 0.72
+AUD = 0.64
+JPY = 0.0065
+SGD = 0.74
+
+# 1. Curated local TOML catalog (loaded automatically at startup)
+[[source]]
+kind = "file"
+path = "./esim-catalog.example.toml"
+
+# 2. Airalo Partner API v2 (uncomment once client_id/client_secret are issued)
+# [[source]]
+# kind = "airalo"
+# base_url = "https://partners-api.airalo.com"
+# client_id_env = "AIRALO_CLIENT_ID"
+# client_secret_env = "AIRALO_CLIENT_SECRET"
+
+# 3. Generic normalized JSON feed (for aggregators or partner feeds)
+# [[source]]
+# kind = "json_feed"
+# name = "partner-feed"
+# url = "https://partner.example/api/esim-plans.json"
+# bearer_token_env = "ESIM_FEED_BEARER_TOKEN"
+
+# Affiliate URL decoration per provider_id.
+# Modes:
+#   - none: return canonical URL verbatim
+#   - query: append query parameter (?<param>=<partner_id>)
+#   - template: expand redirect template with {partner_id} and {encoded_url}
+# Missing env vars degrade gracefully to canonical URLs (affiliate = false).
+
+[affiliate.airalo]
+mode = "template"
+template = "https://tp.media/r?marker={partner_id}&p=8310&u={encoded_url}"
+partner_id_env = "TRAVELPAYOUTS_MARKER"
+
+[affiliate.saily]
+mode = "template"
+template = "https://tp.media/r?marker={partner_id}&p=8311&u={encoded_url}"
+partner_id_env = "TRAVELPAYOUTS_MARKER"
+
+[affiliate.yesim]
+mode = "template"
+template = "https://tp.media/r?marker={partner_id}&p=8312&u={encoded_url}"
+partner_id_env = "TRAVELPAYOUTS_MARKER"
+
+[affiliate.nomad]
+mode = "none"
+
+[affiliate.ubigi]
+mode = "none"
+
+[affiliate.orange]
+mode = "none"

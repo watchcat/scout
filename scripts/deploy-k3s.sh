@@ -188,6 +188,25 @@ else
         && "${SSH[@]}" 'kubectl -n scout delete configmap scout-llm --ignore-not-found'
 fi
 
+# Same for the eSIM provider config and curated catalog: deploy/esim.toml
+# (and optional deploy/esim-catalog.toml beside it), mounted at /etc/scout-esim.
+ESIM_CHANGED=0
+if [ -f deploy/esim.toml ]; then
+    if step "kubectl create configmap scout-esim"; then
+        esim_files=(esim.toml)
+        [ -f deploy/esim-catalog.toml ] && esim_files+=(esim-catalog.toml)
+        applied=$(tar -C deploy -cf - "${esim_files[@]}" | "${SSH[@]}" 'd=$(mktemp -d); trap "rm -rf \"$d\"" EXIT; tar -C "$d" -xf - && kubectl -n scout create configmap scout-esim --from-file="$d" --dry-run=client -o yaml | kubectl apply -f -')
+        echo "  $applied"
+        case "$applied" in *unchanged*) ;; *) ESIM_CHANGED=1 ;; esac
+    fi
+else
+    if [ -n "$(env_file_value ESIM_CONFIG)" ]; then
+        echo "  warning: .env sets ESIM_CONFIG and there is no deploy/esim.toml: Scout will not start without the file it names" >&2
+    fi
+    step "no deploy/esim.toml: removing configmap scout-esim if present" \
+        && "${SSH[@]}" 'kubectl -n scout delete configmap scout-esim --ignore-not-found'
+fi
+
 # Only if there are any: the cluster is usable before R2 is set up.
 if [ "$DRY_RUN" -eq 0 ] && grep -qE '^(AWS_|RESTIC_)' .env; then
     echo "  creating secret scout-offsite (backup keys only)"
@@ -292,8 +311,8 @@ if step "set image scout:$SHA (and restart the pod if it already ran that name)"
     if [ "$running" = "scout:$SHA" ] && [ "$BUILT" -eq 1 ]; then
         echo "  the deployment already ran scout:$SHA and this deploy built it again: restarting the pod onto it"
         "${SSH[@]}" "kubectl -n scout rollout restart deployment/scout"
-    elif [ "$running" = "scout:$SHA" ] && [ "$ROUTES_CHANGED" -eq 1 ]; then
-        echo "  the model routes changed and the image did not: restarting the pod to read them"
+    elif [ "$running" = "scout:$SHA" ] && { [ "$ROUTES_CHANGED" -eq 1 ] || [ "$ESIM_CHANGED" -eq 1 ]; }; then
+        echo "  the config changed and the image did not: restarting the pod to read it"
         "${SSH[@]}" "kubectl -n scout rollout restart deployment/scout"
     fi
 fi

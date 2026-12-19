@@ -6,6 +6,7 @@ pub mod consent;
 pub mod delivery;
 pub mod duffel;
 pub mod ebay;
+pub mod esim;
 pub mod fare_watch;
 pub mod fetch;
 pub mod ignav;

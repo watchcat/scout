@@ -23,6 +23,7 @@ pub mod config;
 pub mod core;
 pub mod debug;
 pub mod describe;
+pub mod esim;
 pub mod geo;
 pub mod identity;
 pub mod inbox;

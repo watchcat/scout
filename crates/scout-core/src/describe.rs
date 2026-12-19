@@ -85,6 +85,18 @@ pub fn describe(tool: &str, args: &serde_json::Value) -> String {
         | "choose_trip_option" | "update_trip_segment" | "drop_trip_segment" | "delete_trip" => {
             "🗺️ updating the trip".to_string()
         }
+        "search_esims" => {
+            let countries: Vec<&str> = args
+                .get("countries")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|c| c.as_str()).take(4).collect())
+                .unwrap_or_default();
+            if countries.is_empty() {
+                "📱 comparing eSIM plans".to_string()
+            } else {
+                format!("📱 comparing eSIM plans for {}", countries.join(", "))
+            }
+        }
         other => format!("⚙️ {other}"),
     }
 }
@@ -125,6 +137,11 @@ mod tests {
             describe("query_purchases", &json!({"search_term": "ariel"})),
             "📚 checking your purchase history"
         );
+        assert_eq!(
+            describe("search_esims", &json!({"countries": ["JP", "KR"], "days": 14})),
+            "📱 comparing eSIM plans for JP, KR"
+        );
+        assert_eq!(describe("search_esims", &json!({})), "📱 comparing eSIM plans");
     }
 
     #[test]

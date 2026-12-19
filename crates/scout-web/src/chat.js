@@ -1426,7 +1426,7 @@ export function handleProblem(raw) {
 
 // The server's rule for a trip's address (`check_trip_address`), mirrored
 // so the form can speak on every keystroke; the server still decides.
-const RESERVED_ADDRESSES = ['postmaster', 'abuse', 'admin', 'hello', 'noreply', 'no-reply', 'support', 'info', 'scout', 'security', 'webmaster']
+const RESERVED_ADDRESSES = ['postmaster', 'abuse', 'admin', 'hello', 'noreply', 'no-reply', 'support', 'info', 'scout', 'security', 'webmaster', 'esim']
 
 export function tripAddressProblem(raw) {
   const trimmed = String(raw ?? '').trim()

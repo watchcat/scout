@@ -183,6 +183,7 @@ const MAIN_READS: &[&str] = &[
     "ListRemindersTool",
     "ListWatchesTool",
     "BolSearchTool",
+    "SearchEsimsTool",
     "ask_shops",
     "ask_flights",
 ];
@@ -254,6 +255,7 @@ fn no_model_can_make_a_conversation_public_or_send_a_message_to_anyone_else() {
         include_str!("tools/bol.rs"),
         include_str!("tools/secondhand.rs"),
         include_str!("tools/prices.rs"),
+        include_str!("tools/esim.rs"),
     ]
     .iter()
     .flat_map(|src| src.split("const NAME: &'static str = \"").skip(1))

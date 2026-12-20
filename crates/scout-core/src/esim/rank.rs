@@ -476,7 +476,10 @@ fn solve_pool(
         to_ranked_plan(&leg, &query.countries, &query.currency, affiliates)
     });
 
-    // Runners-up: up to 5 next-best distinct-provider single plans covering `covered_mask`.
+    // Runners-up: up to 5 next-best single plans covering `covered_mask`.
+    // Pass 1 prioritizes distinct providers; Pass 2 ensures distinct geographic scopes
+    // (e.g. cheapest Local plan when Global won, and vice versa) are never hidden behind
+    // a same-provider winner; Pass 3 fills up to 3 runners-up when few providers exist.
     let mut single_legs: Vec<LegPick<'_>> = full_cands
         .iter()
         .filter_map(|c| eval_pass1(c, covered_mask, query.days, total_data_mb, unlimited_only))
@@ -489,25 +492,89 @@ fn solve_pool(
     }
     single_legs.sort_by(cmp_leg);
 
+    let winner_plan_id = best_single_dp.map(|e| e.legs[0].plan.id.as_str());
     let winner_provider = best_single_dp.map(|e| e.legs[0].plan.provider_id.as_str());
+    let winner_scope = best_single_dp.map(|e| e.legs[0].plan.scope.as_str());
+
+    let mut seen_plan_ids: BTreeSet<&str> = BTreeSet::new();
+    if let Some(wid) = winner_plan_id {
+        seen_plan_ids.insert(wid);
+    }
     let mut seen_providers: BTreeSet<&str> = BTreeSet::new();
     if let Some(wp) = winner_provider {
         seen_providers.insert(wp);
     }
-    let mut runners_up = Vec::new();
+    let mut seen_scopes: BTreeSet<&'static str> = BTreeSet::new();
+    if let Some(ws) = winner_scope {
+        seen_scopes.insert(ws);
+    }
+
+    let mut picked_legs: Vec<&LegPick<'_>> = Vec::new();
+    // Pass 1: cheapest plan per distinct other provider.
     for leg in &single_legs {
-        if runners_up.len() >= MAX_RUNNERS_UP {
+        if picked_legs.len() >= MAX_RUNNERS_UP {
             break;
         }
+        if seen_plan_ids.contains(leg.plan.id.as_str()) {
+            continue;
+        }
         if seen_providers.insert(leg.plan.provider_id.as_str()) {
-            runners_up.push(to_ranked_plan(
-                leg,
-                &query.countries,
-                &query.currency,
-                affiliates,
-            ));
+            seen_plan_ids.insert(leg.plan.id.as_str());
+            seen_scopes.insert(leg.plan.scope.as_str());
+            picked_legs.push(leg);
         }
     }
+    // Pass 2: surface cheapest plan for any uncovered scope (e.g. Local when Global won).
+    for leg in &single_legs {
+        if picked_legs.len() >= MAX_RUNNERS_UP {
+            break;
+        }
+        if seen_plan_ids.contains(leg.plan.id.as_str()) {
+            continue;
+        }
+        if seen_scopes.insert(leg.plan.scope.as_str()) {
+            seen_plan_ids.insert(leg.plan.id.as_str());
+            picked_legs.push(leg);
+        }
+    }
+    // Pass 3: when fewer than 3 runners-up were found, add distinct (provider, scope, validity)
+    // tiers so the user still gets meaningful comparison options.
+    const MIN_RUNNERS_UP_FILL: usize = 3;
+    let mut seen_tiers: BTreeSet<(&str, &'static str, u32)> = BTreeSet::new();
+    if let Some(e) = best_single_dp {
+        let p = e.legs[0].plan;
+        seen_tiers.insert((p.provider_id.as_str(), p.scope.as_str(), p.validity_days));
+    }
+    for leg in &picked_legs {
+        seen_tiers.insert((
+            leg.plan.provider_id.as_str(),
+            leg.plan.scope.as_str(),
+            leg.plan.validity_days,
+        ));
+    }
+    for leg in &single_legs {
+        if picked_legs.len() >= MIN_RUNNERS_UP_FILL.min(MAX_RUNNERS_UP) {
+            break;
+        }
+        if seen_plan_ids.contains(leg.plan.id.as_str()) {
+            continue;
+        }
+        let tier = (
+            leg.plan.provider_id.as_str(),
+            leg.plan.scope.as_str(),
+            leg.plan.validity_days,
+        );
+        if seen_tiers.insert(tier) {
+            seen_plan_ids.insert(leg.plan.id.as_str());
+            picked_legs.push(leg);
+        }
+    }
+
+    picked_legs.sort_by(|a, b| cmp_leg(a, b));
+    let runners_up: Vec<RankedPlan> = picked_legs
+        .into_iter()
+        .map(|leg| to_ranked_plan(leg, &query.countries, &query.currency, affiliates))
+        .collect();
 
     // Assemble truthfulness notes across all returned plans.
     let mut notes = Vec::new();
@@ -865,6 +932,7 @@ fn to_bundle_pick(
 fn build_guidance(any_affiliate: bool, has_fallback: bool) -> String {
     let mut parts = vec![
         "Quote prices, bundle totals, savings, validity days, and URLs verbatim from this result — do not recalculate or invent links.",
+        "Present the best plan alongside key runner-up alternatives from runners_up (comparing different providers and local vs. regional/global scopes when present); never claim a local plan does not exist if one is listed in best_single_plan or runners_up.",
         "Always mention each recommended plan's verified_at date and any notes (freshness, FX conversion, fair-use throttling, bundle assumptions).",
     ];
     if has_fallback {
@@ -1307,5 +1375,59 @@ mod tests {
         assert!(rec.notes.iter().any(|n| n.contains("1 EUR = 1.0800 USD")));
         assert!(rec.notes.iter().any(|n| n.contains("voice/SMS")));
         assert!(rec.guidance.contains("affiliate"));
+    }
+
+    #[test]
+    fn runners_up_surfaces_local_plan_when_global_wins_same_provider() {
+        let plans = vec![
+            make_plan(
+                "airalo:global-7d-unlim",
+                "airalo",
+                PlanScope::Global,
+                &["AM", "FR", "US"],
+                None,
+                7,
+                30.0,
+            ),
+            make_plan(
+                "airalo:am-7d-unlim",
+                "airalo",
+                PlanScope::Local,
+                &["AM"],
+                None,
+                7,
+                39.0,
+            ),
+            make_plan(
+                "airalo:am-15d-unlim",
+                "airalo",
+                PlanScope::Local,
+                &["AM"],
+                None,
+                15,
+                59.0,
+            ),
+        ];
+        let mut q = base_query(&["AM"], None, 7);
+        q.prefer_unlimited = true;
+
+        let rec = recommend(
+            &plans,
+            &q,
+            &fx(),
+            &AffiliateDecorator::default(),
+            &RankSettings::default(),
+            now(),
+        );
+        assert_eq!(
+            rec.best_single_plan.as_ref().unwrap().plan_id,
+            "airalo:global-7d-unlim"
+        );
+        let runner_ids: Vec<&str> = rec.runners_up.iter().map(|p| p.plan_id.as_str()).collect();
+        assert!(
+            runner_ids.contains(&"airalo:am-7d-unlim"),
+            "expected local Armenia unlimited plan in runners_up, got {runner_ids:?}"
+        );
+        assert!(rec.guidance.contains("never claim a local plan does not exist"));
     }
 }

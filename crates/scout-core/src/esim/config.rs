@@ -134,7 +134,7 @@ impl EsimConfig {
 }
 
 /// Configured catalog sync source.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SourceConfig {
     File {
         path: PathBuf,
@@ -151,6 +151,23 @@ pub enum SourceConfig {
     },
     AiraloXml {
         url: String,
+    },
+    YesimWeb {
+        list_url: String,
+        site_base_url: String,
+        concurrency: usize,
+    },
+    EsimAdvice {
+        provider: String,
+        provider_name: Option<String>,
+        homepage: String,
+        api_base_url: String,
+        url_template: String,
+    },
+    DrimsimWeb {
+        rates_url: String,
+        site_base_url: String,
+        activation_fee_eur: f64,
     },
 }
 
@@ -233,8 +250,108 @@ fn parse_source(
             }
             Ok(SourceConfig::AiraloXml { url })
         }
+        "yesim_web" => {
+            let list_url = raw
+                .url
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| "https://api2.yesim.app/sale_list?lang=en".to_string());
+            let parsed_list = url::Url::parse(&list_url)
+                .with_context(|| format!("invalid yesim_web url '{list_url}'"))?;
+            if !matches!(parsed_list.scheme(), "http" | "https") {
+                bail!("yesim_web url must use http or https (got '{list_url}')");
+            }
+            let site_base_url = raw
+                .base_url
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| "https://yesim.app".to_string())
+                .trim_end_matches('/')
+                .to_string();
+            let parsed_site = url::Url::parse(&site_base_url)
+                .with_context(|| format!("invalid yesim_web base_url '{site_base_url}'"))?;
+            if !matches!(parsed_site.scheme(), "http" | "https") {
+                bail!("yesim_web base_url must use http or https (got '{site_base_url}')");
+            }
+            let concurrency = raw.concurrency.unwrap_or(10).clamp(1, 20);
+            Ok(SourceConfig::YesimWeb {
+                list_url,
+                site_base_url,
+                concurrency,
+            })
+        }
+        "esimadvice" => {
+            let provider = raw
+                .provider
+                .or(raw.name)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .context("source kind='esimadvice' requires a non-empty `provider` slug (e.g. 'saily')")?;
+            let api_base_url = raw
+                .base_url
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| "https://esimadvice.com".to_string())
+                .trim_end_matches('/')
+                .to_string();
+            let parsed_api = url::Url::parse(&api_base_url)
+                .with_context(|| format!("invalid esimadvice base_url '{api_base_url}'"))?;
+            if !matches!(parsed_api.scheme(), "http" | "https") {
+                bail!("esimadvice base_url must use http or https (got '{api_base_url}')");
+            }
+            let homepage = raw
+                .homepage
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| format!("https://{provider}.com"));
+            let parsed_home = url::Url::parse(&homepage)
+                .with_context(|| format!("invalid esimadvice homepage '{homepage}'"))?;
+            if !matches!(parsed_home.scheme(), "http" | "https") {
+                bail!("esimadvice homepage must use http or https (got '{homepage}')");
+            }
+            let url_template = raw
+                .url_template
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| {
+                    format!("{}/esim-{{slug}}/", homepage.trim_end_matches('/'))
+                });
+            Ok(SourceConfig::EsimAdvice {
+                provider,
+                provider_name: raw.provider_name.filter(|s| !s.trim().is_empty()),
+                homepage,
+                api_base_url,
+                url_template,
+            })
+        }
+        "drimsim_web" => {
+            let rates_url = raw
+                .url
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| "https://drimsim.com/en/rates".to_string());
+            let parsed_rates = url::Url::parse(&rates_url)
+                .with_context(|| format!("invalid drimsim_web url '{rates_url}'"))?;
+            if !matches!(parsed_rates.scheme(), "http" | "https") {
+                bail!("drimsim_web url must use http or https (got '{rates_url}')");
+            }
+            let site_base_url = raw
+                .base_url
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| "https://drimsim.com".to_string())
+                .trim_end_matches('/')
+                .to_string();
+            let parsed_site = url::Url::parse(&site_base_url)
+                .with_context(|| format!("invalid drimsim_web base_url '{site_base_url}'"))?;
+            if !matches!(parsed_site.scheme(), "http" | "https") {
+                bail!("drimsim_web base_url must use http or https (got '{site_base_url}')");
+            }
+            let activation_fee_eur = raw.activation_fee_eur.unwrap_or(10.0);
+            if !activation_fee_eur.is_finite() || activation_fee_eur < 0.0 {
+                bail!("drimsim_web activation_fee_eur must be finite and >= 0");
+            }
+            Ok(SourceConfig::DrimsimWeb {
+                rates_url,
+                site_base_url,
+                activation_fee_eur,
+            })
+        }
         other => bail!(
-            "unknown source kind '{other}'; expected 'file', 'json_feed', 'airalo', or 'airalo_xml'"
+            "unknown source kind '{other}'; expected 'file', 'json_feed', 'airalo', 'airalo_xml', 'yesim_web', 'esimadvice', or 'drimsim_web'"
         ),
     }
 }
@@ -332,6 +449,12 @@ struct RawSource {
     base_url: Option<String>,
     client_id_env: Option<String>,
     client_secret_env: Option<String>,
+    concurrency: Option<usize>,
+    provider: Option<String>,
+    provider_name: Option<String>,
+    homepage: Option<String>,
+    url_template: Option<String>,
+    activation_fee_eur: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -383,6 +506,19 @@ client_secret_env = "AIRALO_SECRET"
 kind = "airalo_xml"
 url = "https://www.airalo.com/products.xml"
 
+[[source]]
+kind = "yesim_web"
+concurrency = 8
+
+[[source]]
+kind = "esimadvice"
+provider = "saily"
+provider_name = "Saily"
+homepage = "https://saily.com"
+
+[[source]]
+kind = "drimsim_web"
+
 [affiliate.airalo]
 mode = "template"
 template = "https://tp.media/r?marker={partner_id}&p=8310&u={encoded_url}"
@@ -414,7 +550,7 @@ mode = "none"
         assert_eq!(cfg.settings.bundle_min_saving_cents, 150);
         assert_eq!(cfg.settings.bundle_min_saving_pct, 5);
         assert_eq!(cfg.fx.as_of.as_deref(), Some("2026-12-19"));
-        assert_eq!(cfg.sources.len(), 4);
+        assert_eq!(cfg.sources.len(), 7);
         assert!(cfg.has_remote_sources());
         assert_eq!(cfg.affiliates.skip_probe_hosts(), vec!["tp.media"]);
     }

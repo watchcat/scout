@@ -34,6 +34,24 @@ path = "./esim-catalog.example.toml"
 # kind = "airalo_xml"
 # url = "https://www.airalo.com/products.xml"
 
+# 3. Yesim live web catalog (200+ countries, Standard + Unlimited + Global 80+ plans)
+# [[source]]
+# kind = "yesim_web"
+# concurrency = 10
+
+# 4. Saily live catalog via eSIMAdvice CC BY 4.0 public API (https://esimadvice.com/freshness.json)
+# [[source]]
+# kind = "esimadvice"
+# provider = "saily"
+# provider_name = "Saily"
+# homepage = "https://saily.com"
+# url_template = "https://saily.com/esim-{slug}/"
+
+# 5. Drimsim live pay-as-you-go rates (153 countries in EUR)
+# [[source]]
+# kind = "drimsim_web"
+# activation_fee_eur = 10.0
+
 # 3. Airalo Partner API v2 (uncomment once client_id/client_secret are issued)
 # [[source]]
 # kind = "airalo"

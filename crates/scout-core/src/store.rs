@@ -5559,8 +5559,10 @@ impl Store {
         // The route and date guard: nothing else stops a flight validated
         // against one item being written to a different one by the time
         // this lock is taken.
-        if expected.origin.is_some_and(|o| o != origin)
-            || expected.destination.is_some_and(|d| d != destination)
+        // A leg written as a city (MIL) takes a flight to any of its
+        // airports (MXP, LIN); a leg pinned to one airport takes only that.
+        if expected.origin.is_some_and(|o| !crate::metro::covers(&origin, o))
+            || expected.destination.is_some_and(|d| !crate::metro::covers(&destination, d))
         {
             anyhow::bail!(
                 "segment {position} is {origin}→{destination} but that flight is \
@@ -11027,6 +11029,32 @@ CREATE TABLE trips (
             quoted_currency: Some("EUR".to_string()),
             source: Some("duffel".to_string()),
         }
+    }
+
+    #[test]
+    fn a_leg_to_a_city_takes_any_of_its_airports_and_a_leg_to_an_airport_only_that_one() {
+        let (store, _d) = test_store();
+        let trip = store.upsert_trip(7, "Milan", None, None, None).unwrap();
+        let trip = store.add_flight(trip.id, "AMS", "MIL", "2026-09-03").unwrap();
+        let trip = store.add_flight(trip.id, "MXP", "AMS", "2026-09-10").unwrap();
+        let day = Some("2026-09-03");
+        let flight = || candidate("easyJet", "U2 1", "2026-09-03T09:35:00");
+
+        // Malpensa and Linate both sit on the leg to Milan, side by side.
+        store.add_candidate(trip.id, 1, expected("AMS", "MXP", day), flight(), false).unwrap();
+        let after = store.add_candidate(trip.id, 1, expected("AMS", "LIN", day), flight(), false).unwrap();
+        assert_eq!(after.items[0].candidates.len(), 2);
+        assert_eq!(after.items[0].destination.as_deref(), Some("MIL"), "the leg stays the city");
+
+        // Rome is not Milan.
+        let err = store.add_candidate(trip.id, 1, expected("AMS", "FCO", day), flight(), false).unwrap_err();
+        assert!(err.to_string().contains("AMS→MIL"), "{err}");
+
+        // The way home is pinned to Malpensa, and Linate is refused there.
+        let home = Some("2026-09-10");
+        let back = || candidate("easyJet", "U2 2", "2026-09-10T09:35:00");
+        assert!(store.add_candidate(trip.id, 2, expected("LIN", "AMS", home), back(), false).is_err());
+        store.add_candidate(trip.id, 2, expected("MXP", "AMS", home), back(), false).unwrap();
     }
 
     #[test]

@@ -770,7 +770,18 @@ pub fn rank(flights: Vec<Flight>) -> Option<FlightResults> {
     let mut rows: Vec<Flight> = flights.into_iter().filter(|f| f.currency == currency).collect();
     // Prices are finite by construction (see `amount`), so an unorderable
     // pair cannot arise; treating one as equal keeps the sort total anyway.
-    rows.sort_by(|a, b| a.price.partial_cmp(&b.price).unwrap_or(std::cmp::Ordering::Equal));
+    // At one price the shorter journey comes first, and one that states no
+    // duration last. Measured live on AMS-HKG: two China Southern fares at
+    // 616.67, one 36h 50m and one 50h 40m. The slower was named the
+    // cheapest here while the picks showed the quicker, so the note said
+    // the cheapest took 24h 35m longer than the quickest when the one on
+    // the page took 10h 45m longer.
+    rows.sort_by(|a, b| {
+        a.price
+            .partial_cmp(&b.price)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.total_minutes.unwrap_or(u32::MAX).cmp(&b.total_minutes.unwrap_or(u32::MAX)))
+    });
     let mut notes = Vec::new();
     // Both providers sell the same airlines, so the same seats arrive
     // twice. Measured in production: Etihad EY44/EY870 as "from EUR 696"
@@ -1870,8 +1881,12 @@ fn group(rows: &[Flight], notes: &mut Vec<String>) -> Picks {
     // the cheapest for 25 minutes saved is on the trade-off curve and is
     // still nobody's choice — it was being shown only because it was what
     // remained once the other groups were filled.
+    // The cheapest that states a duration: one that does not has no place
+    // on this scale, and read as zero minutes it would pass for nearly
+    // ideal and leave nothing able to beat it.
     let extremes = by_price
-        .first()
+        .iter()
+        .find(|f| f.total_minutes.is_some())
         .map(|f| distance(f))
         .into_iter()
         .chain(by_time.first().map(|f| distance(f)))
@@ -2414,6 +2429,105 @@ mod tests {
         // Listing it as the second-cheapest is fine — that is what it is.
         // Calling it the best balance was the lie.
         assert!(ids(&ranked.picks.cheapest).contains(&"airfrance"));
+    }
+
+    #[test]
+    fn a_cheapest_that_states_no_duration_does_not_decide_the_balance() {
+        // The cheapest row of all says nothing of how long it takes. Read
+        // as zero minutes it scored as nearly ideal, and the real middle
+        // ground could not beat it: the heading vanished.
+        let ranked = rank(vec![
+            with_leg(flight("unknown", 95.0, "EUR", None), &["unknown"], "2026-09-13T10:00:00"),
+            option("cheap", 100.0, 1000),
+            option("quick", 300.0, 100),
+            option("middle", 150.0, 200),
+        ])
+        .unwrap();
+
+        assert_eq!(ranked.picks.cheapest.first().map(|f| f.offer_id.as_str()), Some("unknown"));
+        assert_eq!(ids(&ranked.picks.balanced), vec!["middle"]);
+    }
+
+    /// One real search, with the count at every stage of the ranking.
+    /// `DUFFEL_API_KEY=… IGNAV_API_KEY=… FUNNEL=AMS-HKG cargo test -p scout-core --lib live_funnel -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "reaches Duffel and Ignav and needs their keys"]
+    async fn live_funnel_of_one_search() {
+        let route = std::env::var("FUNNEL").unwrap_or_else(|_| "AMS-HKG".to_string());
+        let (origin, destination) = route.split_once('-').expect("FUNNEL=AMS-HKG");
+        let on = |days: i64| (chrono::Utc::now().date_naive() + chrono::Duration::days(days)).format("%Y-%m-%d").to_string();
+        let duffel = std::env::var("DUFFEL_API_KEY")
+            .ok()
+            .map(|k| DuffelClient::new(reqwest::Client::new(), k, DUFFEL_API_BASE.to_string()));
+        let ignav = std::env::var("IGNAV_API_KEY").ok().map(|k| {
+            crate::tools::ignav::IgnavClient::new(reqwest::Client::new(), k, crate::tools::ignav::IGNAV_API_BASE.to_string())
+                .with_market("NL")
+        });
+        let query = FlightQuery {
+            origin: origin.to_string(),
+            destination: destination.to_string(),
+            departure_date: on(60),
+            return_date: Some(on(74)),
+            adults: Some(1),
+            cabin_class: None,
+            max_connections: None,
+            flex_days: None,
+        };
+        let began = std::time::Instant::now();
+        let providers = Providers { duffel: duffel.as_ref(), ignav: ignav.as_ref(), nuitee: None };
+        let (flights, partial) = merged_search_noting(providers, &query).await.unwrap();
+        println!("{route} {} / {} in {:?}, partial {partial}", query.departure_date, on(74), began.elapsed());
+        for source in [Source::Duffel, Source::Ignav] {
+            println!("  raw from {}: {}", provider(source), flights.iter().filter(|f| f.source == source).count());
+        }
+        println!("raw: {}", flights.len());
+        let currency = dominant_currency(&flights).unwrap();
+        let mut rows: Vec<Flight> = flights.iter().filter(|f| f.currency == currency).cloned().collect();
+        println!("in {currency}: {}", rows.len());
+        rows.sort_by(|a, b| a.price.total_cmp(&b.price));
+        dedupe_itineraries(&mut rows, &mut Vec::new(), &currency);
+        println!("one row per journey: {}", rows.len());
+        println!("undominated: {}", rows.iter().filter(|f| !is_dominated(f, &rows)).count());
+        let ranked = rank(flights).unwrap();
+        let picks = &ranked.picks;
+        println!("picked: {}", picks.cheapest.len() + picks.fastest.len() + picks.balanced.len());
+        for (heading, group) in [("Cheapest", &picks.cheapest), ("Fastest", &picks.fastest), ("Best balance", &picks.balanced)] {
+            for f in group {
+                let stops: Vec<String> = f.legs.iter().map(|l| l.stops.to_string()).collect();
+                println!(
+                    "| {heading} | {} | {} | {:.2} {} | {} | {} | {:?} | {} |",
+                    f.airline,
+                    f.legs.iter().map(|l| l.flights.join("/")).collect::<Vec<_>>().join(" + "),
+                    f.price,
+                    f.currency,
+                    f.total_minutes.map(human_duration).unwrap_or_default(),
+                    stops.join("+"),
+                    f.price_status,
+                    provider(f.source),
+                );
+            }
+        }
+        for note in &ranked.notes {
+            println!("note: {note}");
+        }
+    }
+
+    #[test]
+    fn at_one_price_the_cheapest_named_is_the_one_the_picks_show() {
+        let ranked = rank(vec![
+            option("slow-twin", 616.67, 3040),
+            option("twin", 616.67, 2210),
+            option("quick", 1272.96, 1565),
+        ])
+        .unwrap();
+
+        assert_eq!(ranked.cheapest.offer_id, "twin");
+        assert_eq!(ranked.picks.cheapest.first().map(|f| f.offer_id.as_str()), Some("twin"));
+        assert!(
+            ranked.notes.iter().any(|n| n.contains("takes 10h 45m longer")),
+            "the note is about the flight under the heading: {:?}",
+            ranked.notes
+        );
     }
 
     #[test]

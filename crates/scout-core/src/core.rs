@@ -273,6 +273,7 @@ impl Core {
             return_url,
             links_enabled: cfg.duffel_links_enabled,
             shown: std::sync::Arc::new(crate::tools::shown::ShownFlights::default()),
+            rankable: std::sync::Arc::new(crate::tools::rankable::RankableRuns::default()),
             running: std::sync::Arc::new(dashmap::DashSet::new()),
             runs: std::sync::Arc::new(tokio::sync::Semaphore::new(crate::run::MAX_CONCURRENT_RUNS)),
             nuitee,

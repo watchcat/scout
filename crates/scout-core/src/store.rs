@@ -402,7 +402,11 @@ CREATE TABLE IF NOT EXISTS accounts (
     -- this is the indexed value itself being rewritten when someone
     -- changes their handle. Last, so a migrated database has the same
     -- column order.
-    handle     TEXT
+    handle     TEXT,
+    -- What this person said matters most in a flight: 'cheaper', 'faster',
+    -- 'fewer_stops' or 'better_hours'. NULL is balanced, which is everyone
+    -- until they press a chip.
+    flight_priority TEXT
 );
 -- One row per way of proving you are that account. `kind` is 'telegram'
 -- today; a web login is a second kind. The primary key is what stops one
@@ -1881,6 +1885,9 @@ fn step_24_stays_after_arrivals(conn: &Connection) -> Result<()> {
     step_15_reorder_items(conn)
 }
 
+/// What a traveller said matters most in a flight. See `flight_priority`.
+const STEP_37_FLIGHT_PRIORITY: &str = "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS flight_priority TEXT;";
+
 /// The booking address: a handle on the account, and the mail, files and
 /// readings it brings in. `IF NOT EXISTS` throughout, for the fixture
 /// pattern step 10 documents.
@@ -2231,6 +2238,7 @@ fn steps() -> Vec<(i64, Step)> {
         (34, Step::Sql(STEP_34_SHARED_THREADS)),
         (35, Step::Sql(STEP_35_FARE_WATCHES)),
         (36, Step::Sql(STEP_36_ESIM_CATALOG)),
+        (37, Step::Sql(STEP_37_FLIGHT_PRIORITY)),
     ]
 }
 
@@ -3683,6 +3691,30 @@ impl Store {
     pub fn set_debug(&self, account_id: i64, on: bool) -> Result<()> {
         let conn = self.conn();
         conn.execute("UPDATE accounts SET debug = ? WHERE id = ?", params![on, account_id])?;
+        Ok(())
+    }
+
+    /// What this account said matters most in a flight, or `None` for
+    /// balanced. A stored word this build does not know reads as `None`:
+    /// a rolled-back deploy must not fail a search over a newer value.
+    pub fn flight_priority(&self, account_id: i64) -> Result<Option<crate::tools::priority::Priority>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT flight_priority FROM accounts WHERE id = ?")?;
+        let stored: Option<String> =
+            stmt.query_map(params![account_id], |row| row.get(0))?.next().transpose()?.flatten();
+        Ok(stored.as_deref().and_then(crate::tools::priority::Priority::parse))
+    }
+
+    pub fn set_flight_priority(
+        &self,
+        account_id: i64,
+        priority: Option<crate::tools::priority::Priority>,
+    ) -> Result<()> {
+        let conn = self.conn();
+        conn.execute(
+            "UPDATE accounts SET flight_priority = ? WHERE id = ?",
+            params![priority.map(|p| p.as_str()), account_id],
+        )?;
         Ok(())
     }
 
@@ -8490,7 +8522,7 @@ CREATE TABLE segment_candidates (
     #[test]
     fn a_fresh_database_has_somewhere_to_put_login_tokens() {
         let (s, _d) = test_store();
-        assert_eq!(s.schema_version().unwrap(), 36);
+        assert_eq!(s.schema_version().unwrap(), 37);
         // A fresh database is built by MIGRATIONS and a migrated one by
         // steps(); this fails if only one of the two learned about the table.
         s.issue_login_token("hash-x", "a@example.com", None, 900).unwrap();
@@ -8618,7 +8650,7 @@ CREATE TABLE segment_candidates (
         // it.
         let (_dir, path) = legacy_db();
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 36);
+        assert_eq!(store.schema_version().unwrap(), 37);
         store.issue_login_token("hash-migrated", "m@example.com", None, 900).unwrap();
         assert_eq!(
             store.consume_login_token("hash-migrated").unwrap(),
@@ -9681,7 +9713,7 @@ CREATE TABLE segment_candidates (
         };
 
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 36);
+        assert_eq!(s.schema_version().unwrap(), 37);
         assert_eq!(s.live_watches(1).unwrap(), vec![kept.clone()], "the price watch is as it was");
         let fare = match s.start_fare_watch(&new_fare_watch(1, now), 10, 5).unwrap() {
             FareWatchStarted::Started(fare) => fare,
@@ -10656,7 +10688,7 @@ CREATE TABLE trips (
 
         let s = Store::open(&path).unwrap();
 
-        assert_eq!(s.schema_version().unwrap(), 36);
+        assert_eq!(s.schema_version().unwrap(), 37);
         assert_eq!(everything_in(&s.conn()), before, "what was there is there, as it was");
         let (fresh, _d) = test_store();
         assert_eq!(shape(&fresh.conn(), "shop_delivery"), shape(&s.conn(), "shop_delivery"));
@@ -10665,12 +10697,12 @@ CREATE TABLE trips (
         // The step is pending, so the database is copied before it runs.
         let taken: Vec<_> = std::fs::read_dir(crate::backup::dir_for(&path)).unwrap().map(|e| e.unwrap().path()).collect();
         assert_eq!(taken.len(), 1, "one backup: {taken:?}");
-        assert!(taken[0].file_name().unwrap().to_str().unwrap().contains("migration-v36"), "{taken:?}");
+        assert!(taken[0].file_name().unwrap().to_str().unwrap().contains("migration-v37"), "{taken:?}");
         assert_eq!(everything_in(&Connection::open(&taken[0]).unwrap()), before, "and the copy holds the data");
         // A second start has nothing left to do.
         drop(s);
         let again = Store::open(&path).unwrap();
-        assert_eq!(again.schema_version().unwrap(), 36);
+        assert_eq!(again.schema_version().unwrap(), 37);
         assert_eq!(everything_in(&again.conn()), before);
     }
 
@@ -11523,7 +11555,7 @@ CREATE TABLE trips (
             .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 36);
+        assert_eq!(store.schema_version().unwrap(), 37);
         let trip = store.find_trip(1, "Lisbon").unwrap().unwrap();
         assert_eq!(trip.items.len(), 2);
         assert_eq!((trip.items[0].position, trip.items[0].date.as_str(), trip.items[0].kind.as_str()), (1, "2026-10-12", "flight"));
@@ -12463,7 +12495,7 @@ CREATE TABLE conversations (
     fn a_database_at_version_six_with_threads_in_it_grows_the_columns_and_keeps_its_rows() {
         let (_dir, db) = version_six_db_with_a_thread();
         let s = Store::open(&db).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 36, "the migration did not reach the latest step");
+        assert_eq!(s.schema_version().unwrap(), 37, "the migration did not reach the latest step");
         let conn = s.conn();
         assert!(has_column(&conn, "conversations", "title"));
         assert!(has_column(&conn, "conversations", "pinned"));
@@ -12504,7 +12536,7 @@ CREATE TABLE conversations (
             conn.execute_batch("UPDATE schema_version SET version = 7").unwrap();
         }
         let s = Store::open(&db).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 36);
+        assert_eq!(s.schema_version().unwrap(), 37);
         let conn = s.conn();
         assert!(
             conn.execute_batch(
@@ -12604,7 +12636,7 @@ CREATE TABLE conversations (
         // updated the table: the pod crash-looped on this step.
         let (_dir, path) = version_eighteen_db_with_an_item();
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 36);
+        assert_eq!(s.schema_version().unwrap(), 37);
         let trip = s.list_trips(1).unwrap().remove(0);
         assert_eq!((trip.items[0].lat, trip.items[0].geocode_tried), (None, false));
         s.set_item_coords(trip.items[0].id, None).unwrap();
@@ -12641,7 +12673,7 @@ CREATE TABLE conversations (
     fn step_20_runs_on_a_database_that_has_items_in_it_and_matches_a_fresh_one() {
         let (_dir, path) = version_nineteen_db_with_an_item();
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 36);
+        assert_eq!(s.schema_version().unwrap(), 37);
         let item = &s.list_trips(1).unwrap()[0].items[0];
         assert_eq!((item.warning.as_deref(), item.checking), (None, false));
         let (fresh, _d) = test_store();
@@ -13366,7 +13398,7 @@ CREATE TABLE conversations (
     fn step_21_runs_on_a_database_with_trips_in_it_and_matches_a_fresh_one() {
         let (_dir, path) = version_twenty_db_with_an_item();
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 36);
+        assert_eq!(s.schema_version().unwrap(), 37);
         let trip = &s.list_trips(1).unwrap()[0];
         assert_eq!(trip.items[0].added, None, "an item from before sharing has no author");
         let (fresh, _d) = test_store();
@@ -13404,7 +13436,7 @@ CREATE TABLE conversations (
     fn step_22_runs_on_a_database_with_mail_in_it_and_matches_a_fresh_one() {
         let (_dir, path) = version_twenty_one_db();
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 36);
+        assert_eq!(s.schema_version().unwrap(), 37);
         let (fresh, _d) = test_store();
         // Not `mail_forwards`: `Store::open` runs `MIGRATIONS` before the
         // steps, so the table is there whatever step 22 says, and comparing
@@ -13998,7 +14030,7 @@ CREATE TABLE messages (
             .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 36);
+        assert_eq!(store.schema_version().unwrap(), 37);
         assert!(!store.debug_of(1).unwrap(), "backfilled to off");
         let run_id: Option<i64> = store
             .conn()
@@ -14127,6 +14159,18 @@ CREATE TABLE messages (
         let got = store.conversation_messages(conv, 10).unwrap();
         assert_eq!(got, vec![(None, "{\"a\":1}".to_string()), (Some(run_id), "{\"b\":2}".to_string())]);
 
+        // Balanced until a chip is pressed, and balanced again once cleared.
+        use crate::tools::priority::Priority;
+        assert_eq!(store.flight_priority(me).unwrap(), None);
+        store.set_flight_priority(me, Some(Priority::FewerStops)).unwrap();
+        assert_eq!(store.flight_priority(me).unwrap(), Some(Priority::FewerStops));
+        // A word a newer build wrote reads as none, not as an error.
+        store.conn().execute("UPDATE accounts SET flight_priority = 'shortest_layover' WHERE id = ?", params![me]).unwrap();
+        assert_eq!(store.flight_priority(me).unwrap(), None);
+        store.set_flight_priority(me, None).unwrap();
+        assert_eq!(store.flight_priority(me).unwrap(), None);
+        assert_eq!(store.flight_priority(me + 1000).unwrap(), None, "nobody is balanced too");
+
         assert!(!store.debug_of(me).unwrap());
         store.set_debug(me, true).unwrap();
         assert!(store.debug_of(me).unwrap());
@@ -14162,7 +14206,7 @@ CREATE TABLE messages (
             conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version BIGINT NOT NULL); DELETE FROM schema_version; INSERT INTO schema_version VALUES (15); INSERT INTO accounts (id) VALUES (1);").unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 36);
+        assert_eq!(store.schema_version().unwrap(), 37);
         assert_eq!(store.handle_of(1).unwrap(), None);
         // Written through the step-16 tables, read through the same code
         // that reads a fresh database: drift between the two DDLs shows here.
@@ -14207,7 +14251,7 @@ CREATE TABLE messages (
         // and a broken step would pass the whole suite.
         let (_dir, path) = version_sixteen_db();
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 36);
+        assert_eq!(store.schema_version().unwrap(), 37);
         let m = mail(&store, 1, "re_1");
         let id = store
             .insert_arrival(1, m, &NewArrival {
@@ -14283,7 +14327,7 @@ CREATE TABLE messages (
         // For the DDLs agreeing, see the test above.
         let (_dir, path) = version_seventeen_db();
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 36);
+        assert_eq!(store.schema_version().unwrap(), 37);
         let part = mail_part("att_1", Some("inline"), None);
         let m = store
             .insert_mail(1, "re_1", "hotel@example.com", None, None, None, false, std::slice::from_ref(&part))

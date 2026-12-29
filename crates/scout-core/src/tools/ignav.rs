@@ -1208,6 +1208,8 @@ mod live {
             account_id: 1,
             budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
             shown: std::sync::Arc::new(crate::tools::shown::ShownFlights::default()),
+            rankable: Default::default(),
+            run_id: 1,
             conversation_id: 1,
             ignav: Some(client.clone()),
         };

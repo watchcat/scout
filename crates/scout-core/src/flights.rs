@@ -227,6 +227,8 @@ pub fn build_flight_agent(
             account_id,
             budget: budget.clone(),
             shown: d.shown.clone(),
+            rankable: d.rankable.clone(),
+            run_id: observer.run_id,
             conversation_id,
             ignav: ignav.clone(),
             nuitee: nuitee.clone(),
@@ -443,7 +445,11 @@ two headings, so anything you drop is a choice removed for no reason. When \
 a group is empty, leave the heading out, and when one option is both \
 cheapest and quickest say so. Best balance is the option closest to being \
 both the cheapest and the quickest, worked out in Rust; do not recompute \
-it or argue with it. Every option carries price_status: 'bookable' \
+it or argue with it. When the picks hold best_for_you, the traveller has \
+said what matters most to them: lead with that group under the heading \
+Best for you, say in one line what it was ranked for as the note words \
+it, then give Cheapest and Fastest, one option each, as what that choice \
+costs; there is no Best balance then. Every option carries price_status: 'bookable' \
 is an offer that can be paid now, quote it as a price; 'live' is a real \
 price in another system that cannot be paid from here, and the airline's \
 own page may ask more; 'approximate' and 'unconfirmed' are \
@@ -577,6 +583,7 @@ mod tests {
         let plain = guidance(&[ran("search_flights", json!({"route": "AMS-LIS", "by_date": []}))], 0.0);
         let text = plain.join("\n");
         assert!(text.contains("Cheapest, Fastest, Best balance"), "got: {text}");
+        assert!(text.contains("under the heading Best for you"), "got: {text}");
         assert!(text.contains("itinerary"), "got: {text}");
         assert!(text.contains("price_status"), "got: {text}");
         assert!(text.contains("self_transfer"), "got: {text}");

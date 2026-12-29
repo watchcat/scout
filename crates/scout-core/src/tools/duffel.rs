@@ -40,6 +40,11 @@ pub struct FlightSearchTool {
     /// What this conversation was last shown, so a booking lookup in a
     /// later message can tell a real offer id from an invented one.
     pub shown: std::sync::Arc<crate::tools::shown::ShownFlights>,
+    /// What this run's searches found, kept so a tap on a priority can
+    /// re-rank them without searching again.
+    pub rankable: std::sync::Arc<crate::tools::rankable::RankableRuns>,
+    /// The run this tool was built for: what the kept offers hang off.
+    pub run_id: i64,
     pub conversation_id: i64,
 }
 
@@ -145,11 +150,22 @@ impl rig::tool::Tool for FlightSearchTool {
         }
         by_date.sort_by(|a, b| a.date.cmp(&b.date));
 
-        let mut out = FlightSearchOutput::new(&args, rank(all));
+        let now = std::time::Instant::now();
+        // Every comparable offer, not only the picks: a tap on a priority
+        // ranks these again, and the best under any of them is in here.
+        // A flexible window is no one journey, and says so by its `None`.
+        let journey = crate::tools::rankable::Journey::of(&args);
+        if let Some(currency) = dominant_currency(&all) {
+            let rows: Vec<Flight> = all.iter().filter(|f| f.currency == currency).cloned().collect();
+            self.rankable.add(self.run_id, self.account_id, self.conversation_id, journey, &currency, rows, now);
+        } else if journey.is_none() {
+            self.rankable.add(self.run_id, self.account_id, self.conversation_id, None, "", Vec::new(), now);
+        }
+        let mut out = FlightSearchOutput::new(&args, rank_with(all, self.saved_priority().await));
         // Kept for the booking lookup, which happens in a later message
         // when the per-request memo above is long gone.
-        let now = std::time::Instant::now();
         self.shown.evict_expired(now);
+        self.rankable.evict_expired(now);
         self.shown.remember(self.conversation_id, out.picks.all(), now);
         // Travels with the prices it is baked into. Relying on the preamble
         // alone was measured failing in production: a reply quoted a fare
@@ -236,6 +252,23 @@ pub struct BookingLink {
 }
 
 impl FlightSearchTool {
+    /// What this traveller said matters most, if they have. A read that
+    /// fails is no priority: the search still answers, ranked as ever.
+    async fn saved_priority(&self) -> Option<crate::tools::priority::Priority> {
+        let (store, account_id) = (self.store.clone(), self.account_id);
+        match tokio::task::spawn_blocking(move || store.flight_priority(account_id)).await {
+            Ok(Ok(priority)) => priority,
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, account_id, "could not read a saved flight priority");
+                None
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, account_id, "could not read a saved flight priority");
+                None
+            }
+        }
+    }
+
     /// The booking fee in force, or none when Duffel is not configured.
     fn markup_rate(&self) -> f64 {
         self.duffel.as_ref().map_or(0.0, |c| c.markup_rate())
@@ -737,6 +770,11 @@ pub struct Picks {
     /// corner where both are best. Not the median price: an option can be
     /// mid-priced and still slow, and that is nobody's choice.
     pub balanced: Vec<Flight>,
+    /// Ranked for the traveller's saved priority. Filled only when there
+    /// is one; `balanced` is then empty and the other two hold one flight
+    /// each, as anchors that show what the priority costs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub best_for_you: Vec<Flight>,
 }
 
 impl Picks {
@@ -744,8 +782,9 @@ impl Picks {
     /// This is what the user actually saw, so it is what a later booking
     /// request is allowed to name.
     pub fn all(&self) -> Vec<Flight> {
-        self.cheapest
+        self.best_for_you
             .iter()
+            .chain(&self.cheapest)
             .chain(&self.fastest)
             .chain(&self.balanced)
             .cloned()
@@ -757,6 +796,18 @@ impl Picks {
 ///
 /// `None` when there is nothing rankable.
 pub fn rank(flights: Vec<Flight>) -> Option<FlightResults> {
+    rank_with(flights, None)
+}
+
+/// [`rank`], for a traveller who has said what matters most to them.
+///
+/// With no priority this is `rank` to the letter. With one, the notes are
+/// the same and only the picks differ: up to three ranked for it, then one
+/// cheapest and one fastest so the reply can show what the priority costs.
+pub fn rank_with(
+    flights: Vec<Flight>,
+    priority: Option<crate::tools::priority::Priority>,
+) -> Option<FlightResults> {
     let currency = dominant_currency(&flights)?;
 
     let mut dropped: Vec<String> = flights
@@ -887,7 +938,21 @@ pub fn rank(flights: Vec<Flight>) -> Option<FlightResults> {
             "{found} comparable offers were found; the picks below are chosen from them"
         ));
     }
-    let picks = group(&rows, &mut notes);
+    let mut picks = group(&rows, &mut notes);
+    if let Some(ranked) = priority.and_then(|p| crate::tools::priority::rank_for(&rows, p)) {
+        notes.push(format!(
+            "the picks under best_for_you are ranked for {}, the traveller's saved priority — \
+             present that group first under the heading \"Best for you\" and say what it was \
+             ranked for",
+            ranked.priority.phrase()
+        ));
+        picks = Picks {
+            best_for_you: ranked.best,
+            cheapest: ranked.cheapest.into_iter().collect(),
+            fastest: ranked.fastest.into_iter().collect(),
+            balanced: Vec::new(),
+        };
+    }
     rows.truncate(ROW_CAP);
     Some(FlightResults { currency, found, cheapest, fastest, rows, picks, notes })
 }
@@ -2531,6 +2596,46 @@ mod tests {
     }
 
     #[test]
+    fn with_a_saved_priority_the_picks_lead_with_best_for_you() {
+        use crate::tools::priority::Priority;
+        let stops = |mut f: Flight, n: u32| {
+            f.legs[0].stops = n;
+            f
+        };
+        let rows = || {
+            vec![
+                // One-ways here, so one stop is the whole 0.5 that a stop
+                // each way is on a return. The return in the spec's table
+                // is pinned where the scoring lives, in `priority`.
+                stops(option("cheap", 616.67, 2210), 1),
+                stops(option("swiss", 814.30, 1865), 1),
+                stops(option("nonstop", 1272.96, 1565), 0),
+                stops(option("half", 870.0, 1745), 1),
+            ]
+        };
+
+        let ranked = rank_with(rows(), Some(Priority::FewerStops)).unwrap();
+        assert_eq!(ids(&ranked.picks.best_for_you).first(), Some(&"nonstop"));
+        assert_eq!(ranked.picks.best_for_you.len(), 3);
+        assert!(ranked.picks.cheapest.len() <= 1 && ranked.picks.fastest.len() <= 1);
+        assert!(ranked.picks.balanced.is_empty());
+        let mut shown: Vec<String> = ranked.picks.all().into_iter().map(|f| f.offer_id).collect();
+        shown.sort_unstable();
+        assert_eq!(shown, vec!["cheap", "half", "nonstop", "swiss"], "all four, each once");
+        assert!(
+            ranked.notes.iter().any(|n| n.contains("ranked for fewer stops")),
+            "the reply is told what it was ranked for: {:?}",
+            ranked.notes
+        );
+
+        // With no priority, nothing about the old answer moves.
+        let plain = rank_with(rows(), None).unwrap();
+        assert_eq!(plain, rank(rows()).unwrap());
+        assert!(plain.picks.best_for_you.is_empty());
+        assert!(!serde_json::to_string(&plain.picks).unwrap().contains("best_for_you"));
+    }
+
+    #[test]
     fn no_option_appears_in_two_groups() {
         // Repeating one flight under two headings reads as two choices.
         let ranked = rank(vec![
@@ -3374,6 +3479,8 @@ mod client_tests {
                 budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
                 ignav: None,
                 shown: std::sync::Arc::new(crate::tools::shown::ShownFlights::default()),
+                rankable: Default::default(),
+                run_id: 1,
                 conversation_id: 1,
             },
             dir,
@@ -3418,6 +3525,89 @@ mod client_tests {
             .collect()
     }
 
+    /// One Ignav fare for any day asked, and a tool that searches only it.
+    async fn ignav_only(server: &MockServer) -> (FlightSearchTool, tempfile::TempDir, i64) {
+        Mock::given(method("POST"))
+            .and(path("/fares/one-way"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"itineraries": [{
+                "price": {"amount": 118.0, "currency": "EUR", "status": "verified"},
+                "outbound": {"carrier": "Transavia", "duration_minutes": 185, "segments": [{
+                    "marketing_carrier_code": "HV", "flight_number": "5955",
+                    "departure_airport": "AMS", "departure_time_local": "2026-09-14T17:40:00",
+                    "arrival_airport": "LIS", "arrival_time_local": "2026-09-14T19:45:00",
+                    "duration_minutes": 185}]},
+                "ignav_id": "abc"
+            }]})))
+            .mount(server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path().join("t.duckdb")).unwrap();
+        let account_id = store.account_for_telegram(42).unwrap();
+        let tool = FlightSearchTool {
+            duffel: None,
+            store,
+            nuitee: None,
+            account_id,
+            budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
+            shown: std::sync::Arc::new(crate::tools::shown::ShownFlights::default()),
+            rankable: Default::default(),
+            run_id: 31,
+            conversation_id: 1,
+            ignav: Some(crate::tools::ignav::IgnavClient::new(reqwest::Client::new(), "k".to_string(), server.uri())),
+        };
+        (tool, dir, account_id)
+    }
+
+    #[tokio::test]
+    async fn a_search_keeps_its_offers_for_its_run() {
+        use crate::tools::rankable::Taken;
+        let server = MockServer::start().await;
+        let (tool, _dir, account_id) = ignav_only(&server).await;
+
+        rig::tool::Tool::call(&tool, query()).await.unwrap();
+
+        let now = std::time::Instant::now();
+        assert!(tool.rankable.offers_chips(31, now));
+        assert!(!tool.rankable.offers_chips(32, now), "another run found nothing");
+        match tool.rankable.take(31, account_id, now) {
+            Taken::Ready(kept) => {
+                assert_eq!(kept.flights.len(), 1);
+                assert_eq!(kept.currency, "EUR");
+                assert_eq!(kept.conversation_id, 1);
+            }
+            other => panic!("expected the kept offers, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_flexible_search_spoils_the_run() {
+        let server = MockServer::start().await;
+        let (tool, _dir, _) = ignav_only(&server).await;
+        let mut flexible = query();
+        flexible.flex_days = Some(1);
+
+        rig::tool::Tool::call(&tool, flexible).await.unwrap();
+        // And a plain search afterwards does not bring the chips back.
+        rig::tool::Tool::call(&tool, query()).await.unwrap();
+
+        assert!(!tool.rankable.offers_chips(31, std::time::Instant::now()));
+    }
+
+    #[tokio::test]
+    async fn a_saved_priority_reaches_the_ranking() {
+        let server = MockServer::start().await;
+        let (tool, _dir, account_id) = ignav_only(&server).await;
+
+        let plain = rig::tool::Tool::call(&tool, query()).await.unwrap();
+        assert!(plain.picks.best_for_you.is_empty());
+
+        tool.store.set_flight_priority(account_id, Some(crate::tools::priority::Priority::BetterHours)).unwrap();
+        let ranked = rig::tool::Tool::call(&tool, query()).await.unwrap();
+        assert_eq!(ranked.picks.best_for_you.len(), 1);
+        assert!(ranked.picks.balanced.is_empty());
+        assert!(ranked.notes.iter().any(|n| n.contains("ranked for better hours")), "{:?}", ranked.notes);
+    }
+
     #[tokio::test]
     async fn flights_still_search_when_only_ignav_is_configured() {
         // Reported live: with the Duffel key commented out the whole tool
@@ -3449,6 +3639,8 @@ mod client_tests {
             account_id: 7,
             budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
             shown: std::sync::Arc::new(crate::tools::shown::ShownFlights::default()),
+            rankable: Default::default(),
+            run_id: 1,
             conversation_id: 1,
             ignav: Some(crate::tools::ignav::IgnavClient::new(
                 reqwest::Client::new(),
@@ -4388,6 +4580,8 @@ mod links_tests {
             budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
             ignav: None,
             shown: std::sync::Arc::new(crate::tools::shown::ShownFlights::default()),
+            rankable: Default::default(),
+            run_id: 1,
             conversation_id: 1,
         };
         let out = rig::tool::Tool::call(&tool, query()).await.unwrap();
@@ -4406,6 +4600,8 @@ mod links_tests {
             budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
             ignav: None,
             shown: std::sync::Arc::new(crate::tools::shown::ShownFlights::default()),
+            rankable: Default::default(),
+            run_id: 1,
             conversation_id: 1,
         };
         let out = rig::tool::Tool::call(&plain, query()).await.unwrap();
@@ -4498,6 +4694,8 @@ mod live {
                 budget: std::sync::Arc::new(crate::tools::budget::FlightBudget::default()),
                 ignav: None,
                 shown: std::sync::Arc::new(crate::tools::shown::ShownFlights::default()),
+                rankable: Default::default(),
+                run_id: 1,
                 conversation_id: 1,
             };
             let out = rig::tool::Tool::call(&tool, query).await.unwrap();

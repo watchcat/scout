@@ -435,6 +435,9 @@ pub struct AgentDeps {
     /// What each chat was last shown, so a booking lookup a turn later can
     /// tell a real offer id from an invented one. Shared across requests.
     pub shown: std::sync::Arc<crate::tools::shown::ShownFlights>,
+    /// What each run's flight searches found, so a tap on a priority can
+    /// re-rank them. Shared across requests, like `shown`.
+    pub rankable: std::sync::Arc<crate::tools::rankable::RankableRuns>,
     /// Conversations with a run in flight. See `run::begin_run`.
     pub running: std::sync::Arc<dashmap::DashSet<i64>>,
     /// The process-wide run slots; see `run::MAX_CONCURRENT_RUNS`.

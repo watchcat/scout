@@ -240,7 +240,13 @@ pub(crate) async fn reply_to_for(auth: &AuthState, account_id: i64) -> Option<sc
 #[derive(serde::Serialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 enum End {
-    Ok { answer: String },
+    Ok {
+        answer: String,
+        /// The priority chips to draw under the answer. Left out when the
+        /// run offers none, so a page that predates them sees no change.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        chips: Option<scout_core::rerank::Chips>,
+    },
     Busy,
     Error { message: String },
 }
@@ -261,7 +267,7 @@ enum End {
 /// Telegram has always used the returned reply; only the browser did not.
 fn end_frame(outcome: anyhow::Result<scout_core::run::RunOutcome>) -> End {
     match outcome {
-        Ok(scout_core::run::RunOutcome::Answered(answer)) => End::Ok { answer },
+        Ok(scout_core::run::RunOutcome::Answered { reply, chips }) => End::Ok { answer: reply, chips },
         Ok(scout_core::run::RunOutcome::Busy) => End::Busy,
         // An error frame rather than a new status: the page already knows
         // how to show a sentence and clear the composer, which is all this
@@ -408,7 +414,7 @@ async fn send_message(
             }
         };
         let (frames, rx) = tokio::sync::mpsc::unbounded_channel();
-        let _ = frames.send(Frame::End(End::Ok { answer: sentence }));
+        let _ = frames.send(Frame::End(End::Ok { answer: sentence, chips: None }));
         return sse_response(rx);
     }
 
@@ -478,7 +484,7 @@ async fn send_message(
         // Queued before the end frame goes out, so the row is written
         // whether or not the reader's connection survived to see the
         // answer — a dropped stream still leaves the thread on their phone.
-        if matches!(&outcome, Ok(scout_core::run::RunOutcome::Answered(_))) {
+        if matches!(&outcome, Ok(scout_core::run::RunOutcome::Answered { .. })) {
             // Reads the transcript `run_agent` has just saved, so what goes
             // to the phone is exactly what a reload would show — including
             // any answer the dead-link repair rewrote on the way out. Named
@@ -1061,12 +1067,28 @@ mod tests {
         // answer only exists in `run_agent`'s return value; if the last
         // frame does not carry it across, nothing else will and the page
         // keeps the narration.
-        let end = end_frame(Ok(scout_core::run::RunOutcome::Answered(
-            "EUR 10.99 at bol.com".to_string(),
-        )));
+        let end = end_frame(Ok(scout_core::run::RunOutcome::Answered {
+            reply: "EUR 10.99 at bol.com".to_string(),
+            chips: None,
+        }));
         assert_eq!(
             serde_json::to_value(&end).unwrap(),
             serde_json::json!({"status": "ok", "answer": "EUR 10.99 at bol.com"})
+        );
+    }
+
+    #[test]
+    fn the_last_frame_names_the_chips_when_the_run_offers_them() {
+        let end = end_frame(Ok(scout_core::run::RunOutcome::Answered {
+            reply: "Six flights".to_string(),
+            chips: Some(scout_core::rerank::Chips {
+                run_id: 12,
+                active: Some(scout_core::rerank::Priority::FewerStops),
+            }),
+        }));
+        assert_eq!(
+            serde_json::to_value(&end).unwrap(),
+            serde_json::json!({"status": "ok", "answer": "Six flights", "chips": {"run_id": 12, "active": "fewer_stops"}})
         );
     }
 
@@ -1076,7 +1098,7 @@ mod tests {
         // was no answer in it, and the page has to be told to clear the
         // bubble rather than keep what it had. Absent and empty are
         // different instructions and the client reads them differently.
-        let end = end_frame(Ok(scout_core::run::RunOutcome::Answered(String::new())));
+        let end = end_frame(Ok(scout_core::run::RunOutcome::Answered { reply: String::new(), chips: None }));
         assert_eq!(
             serde_json::to_value(&end).unwrap(),
             serde_json::json!({"status": "ok", "answer": ""})

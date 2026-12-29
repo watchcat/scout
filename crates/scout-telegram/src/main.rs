@@ -1,4 +1,5 @@
 mod bot;
+mod chips;
 mod draft;
 mod arrivals;
 mod membership;

@@ -1088,8 +1088,8 @@ async fn handle_text(bot: Bot, msg: Message, app: Arc<App>) -> ResponseResult<()
         crate::progress::render_events(live, incoming),
     );
     match result {
-        Ok(scout_core::run::RunOutcome::Answered(reply)) => {
-            let button = open_trip_button(&app, chat_id, &touched);
+        Ok(scout_core::run::RunOutcome::Answered { reply, chips }) => {
+            let button = crate::chips::under_answer(chips, open_trip_button(&app, chat_id, &touched));
             tracing::info!(chat_id = chat_id.0, chars = reply.len(), trip_button = button.is_some(), "answered");
             deliver(&bot, &app, &mut live, chat_id, &reply, button).await?;
             record_own_turn(&app.core, account_id, chat_id.0).await;
@@ -1404,6 +1404,63 @@ async fn handle_document(bot: Bot, msg: Message, app: Arc<App>) -> ResponseResul
     Ok(())
 }
 
+/// A priority chip, pressed under a flight answer or under an earlier
+/// ranking. Core does the work and words every refusal; this only decides
+/// where the answer goes.
+async fn handle_press(bot: Bot, q: teloxide::types::CallbackQuery, app: Arc<App>, press: crate::chips::Press) -> ResponseResult<()> {
+    use scout_core::rerank::RerankError;
+    let alert = |text: String| bot.answer_callback_query(q.id.clone()).text(text).show_alert(true);
+    let user_id = q.from.id.0 as i64;
+    if !is_member_id(&app, user_id) {
+        alert("Scout is invite-only right now.".to_string()).await?;
+        return Ok(());
+    }
+    let account_id = match scout_core::session::account_of(&app.core, scout_core::ids::TelegramId(user_id)).await {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::error!(error = %e, user_id, "could not resolve an account for a chip");
+            alert("Sorry, something went wrong. Try again in a minute.".to_string()).await?;
+            return Ok(());
+        }
+    };
+    let ranked = match scout_core::rerank::rerank(&app.core, account_id, press.run_id, press.choice).await {
+        Ok(ranked) => ranked,
+        Err(RerankError::Failed(e)) => {
+            tracing::error!(error = %e, account_id, run_id = press.run_id, "a chip could not re-rank");
+            alert("Sorry, something went wrong. Try again in a minute.".to_string()).await?;
+            return Ok(());
+        }
+        // Expired, somebody else's, or a run in flight: core's own sentence.
+        Err(refused) => {
+            alert(refused.to_string()).await?;
+            return Ok(());
+        }
+    };
+    bot.answer_callback_query(q.id.clone()).await?;
+    tracing::info!(account_id, run_id = press.run_id, priority = ?press.choice, "flights re-ranked from a chip");
+
+    let markup = crate::chips::markup(ranked.chips);
+    // An inaccessible message — too old, or deleted — has no chat to
+    // answer in; the ranking is saved in the thread all the same.
+    let Some(message) = q.message.as_ref().and_then(|m| m.regular_message()) else {
+        return Ok(());
+    };
+    let chat_id = message.chat.id;
+    if crate::chips::is_reranked(message.text().unwrap_or_default()) {
+        if let Err(e) = bot.edit_message_text(chat_id, message.id, &ranked.text).reply_markup(markup).await {
+            // Pressing the chip that is already active changes nothing,
+            // and Telegram calls that an error.
+            tracing::debug!(error = %e, "could not edit a ranking in place");
+        }
+    } else if let Some(sent) = send_chunked(&bot, &app, chat_id, &ranked.text).await? {
+        if let Err(e) = bot.edit_message_reply_markup(chat_id, sent).reply_markup(markup).await {
+            tracing::warn!(error = %e, chat_id = chat_id.0, "could not add the chips to a ranking");
+        }
+    }
+    record_own_turn(&app.core, account_id, chat_id.0).await;
+    Ok(())
+}
+
 /// Add or Ignore, pressed under a nudge. The account is the presser's, so
 /// a button forwarded to somebody else decides nothing of theirs; the
 /// store's own owner check is what enforces it.
@@ -1411,6 +1468,9 @@ async fn handle_callback(bot: Bot, q: teloxide::types::CallbackQuery, app: Arc<A
     use crate::arrivals::{decided_line, Decision};
     use scout_core::inbox::{AddTarget, Outcome};
     let answer = |text: &str| bot.answer_callback_query(q.id.clone()).text(text.to_string());
+    if let Some(press) = q.data.as_deref().and_then(crate::chips::parse_callback) {
+        return handle_press(bot, q, app, press).await;
+    }
     let Some(decision) = q.data.as_deref().and_then(crate::arrivals::parse_callback) else {
         // A button this build does not know; answering closes the spinner.
         bot.answer_callback_query(q.id.clone()).await?;
@@ -1595,8 +1655,8 @@ async fn handle_reaction(
         crate::progress::render_events(live, incoming),
     );
     match result {
-        Ok(scout_core::run::RunOutcome::Answered(reply)) => {
-            let button = open_trip_button(&app, chat_id, &touched);
+        Ok(scout_core::run::RunOutcome::Answered { reply, chips }) => {
+            let button = crate::chips::under_answer(chips, open_trip_button(&app, chat_id, &touched));
             tracing::info!(chat_id = chat_id.0, chars = reply.len(), trip_button = button.is_some(), "answered");
             deliver(&bot, &app, &mut live, chat_id, &reply, button).await?;
             record_own_turn(&app.core, account_id, chat_id.0).await;
@@ -1862,8 +1922,10 @@ mod tests {
         let src = include_str!("bot.rs");
         let src = &src[..src.find("#[cfg(test)]").expect("the tests must come last")];
         assert_eq!(
-            src.matches("RunOutcome::Answered(reply)").count(),
-            src.matches("record_own_turn(").count() - 1,
+            src.matches("RunOutcome::Answered { reply, chips }").count(),
+            // Less the function itself, and the chip press: that delivers a
+            // ranking core wrote, with no run to answer, and records it too.
+            src.matches("record_own_turn(").count() - 2,
             "an answered run is delivered without being recorded"
         );
     }

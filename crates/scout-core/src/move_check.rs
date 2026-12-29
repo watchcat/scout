@@ -132,7 +132,7 @@ where
     let mut verdict = Verdict::Unknown;
     for attempt in 0..BUSY_TRIES {
         match ask(prompt.clone()).await {
-            Ok(RunOutcome::Answered(reply)) => {
+            Ok(RunOutcome::Answered { reply, .. }) => {
                 verdict = verdict_of(&reply);
                 break;
             }
@@ -279,7 +279,7 @@ mod tests {
     async fn a_warning_is_written_on_the_item_and_sent_to_the_phone_once() {
         let (core, _dir) = core();
         let m = moved_lunch(&core).await;
-        let answer = || async { Ok::<_, anyhow::Error>(RunOutcome::Answered("Shut.\nverdict: warn - closed on Wednesdays".into())) };
+        let answer = || async { Ok::<_, anyhow::Error>(RunOutcome::Answered { reply: "Shut.\nverdict: warn - closed on Wednesdays".into(), chips: None }) };
         assert_eq!(check(&core, &m, |_| answer()).await, Verdict::Warn("closed on Wednesdays".into()));
         assert_eq!(lunch(&core, &m).warning.as_deref(), Some("closed on Wednesdays"));
         assert!(!lunch(&core, &m).checking);
@@ -295,10 +295,10 @@ mod tests {
     async fn fine_and_unreadable_write_nothing_and_still_end_the_check() {
         let (core, _dir) = core();
         let m = moved_lunch(&core).await;
-        assert_eq!(check(&core, &m, |_| async { Ok(RunOutcome::Answered("verdict: fine".into())) }).await, Verdict::Fine);
+        assert_eq!(check(&core, &m, |_| async { Ok(RunOutcome::Answered { reply: "verdict: fine".into(), chips: None }) }).await, Verdict::Fine);
         assert_eq!((lunch(&core, &m).warning, lunch(&core, &m).checking), (None, false));
         begin(&core, m.item_id).await.unwrap();
-        assert_eq!(check(&core, &m, |_| async { Ok(RunOutcome::Answered("Probably fine?".into())) }).await, Verdict::Unknown);
+        assert_eq!(check(&core, &m, |_| async { Ok(RunOutcome::Answered { reply: "Probably fine?".into(), chips: None }) }).await, Verdict::Unknown);
         assert_eq!((lunch(&core, &m).warning, lunch(&core, &m).checking), (None, false));
         begin(&core, m.item_id).await.unwrap();
         assert_eq!(check(&core, &m, |_| async { Err(anyhow::anyhow!("the model is down")) }).await, Verdict::Unknown);
@@ -315,7 +315,7 @@ mod tests {
         let verdict = check(&core, &m, |_| {
             let n = asked.fetch_add(1, Ordering::Relaxed);
             async move {
-                Ok(if n < 2 { RunOutcome::Busy } else { RunOutcome::Answered("verdict: fine".into()) })
+                Ok(if n < 2 { RunOutcome::Busy } else { RunOutcome::Answered { reply: "verdict: fine".into(), chips: None } })
             }
         })
         .await;
@@ -342,7 +342,7 @@ mod tests {
         let trip = store.find_trip(m.account_id, "Hong Kong").unwrap().unwrap();
         let seen = crate::store::ExpectedItem { origin: None, destination: None, title: Some("Lunch"), date: Some("2026-09-23") };
         store.move_item_checked(trip.id, 1, seen, "2026-09-26", false).unwrap();
-        let verdict = check(&core, &m, |_| async { Ok(RunOutcome::Answered("verdict: warn - closed on Wednesdays".into())) }).await;
+        let verdict = check(&core, &m, |_| async { Ok(RunOutcome::Answered { reply: "verdict: warn - closed on Wednesdays".into(), chips: None }) }).await;
         assert_eq!(verdict, Verdict::Warn("closed on Wednesdays".into()));
         assert_eq!(lunch(&core, &m).warning, None);
         assert!(crate::mirror::pending(&core, 10).await.unwrap().is_empty(), "nothing is sent about a day it is not on");

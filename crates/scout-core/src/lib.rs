@@ -37,6 +37,7 @@ pub mod mirror;
 pub mod net_guard;
 pub mod move_check;
 pub mod nearby;
+pub mod rerank;
 pub mod retry;
 pub mod run;
 mod schedule;

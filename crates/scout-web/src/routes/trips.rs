@@ -777,7 +777,7 @@ async fn run_check(auth: AuthState, moved: scout_core::move_check::Move) {
             let drain = tokio::spawn(async move { while seen.recv().await.is_some() {} });
             let outcome = scout_core::run::run_agent(&auth.core, events, &run, &prompt).await;
             let _ = drain.await;
-            if matches!(&outcome, Ok(scout_core::run::RunOutcome::Answered(_))) {
+            if matches!(&outcome, Ok(scout_core::run::RunOutcome::Answered { .. })) {
                 crate::routes::chat::queue_conversation(&auth, account_id, thread).await;
             }
             outcome

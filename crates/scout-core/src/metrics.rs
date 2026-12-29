@@ -174,6 +174,7 @@ pub struct Metrics {
     search_calls: Counter,
     search_results: Counter,
     flight_provider_answers: Counter,
+    flight_reranks: Counter,
     model_tokens: Counter,
     delivery_terms: Counter,
     shop_pages: Counter,
@@ -217,6 +218,7 @@ impl Default for Metrics {
             search_calls: Counter::new(&["queries"]),
             search_results: Counter::new(&["source", "outcome"]),
             flight_provider_answers: Counter::new(&["provider", "outcome"]),
+            flight_reranks: Counter::new(&["priority", "outcome"]),
             model_tokens: Counter::new(&["kind"]),
             delivery_terms: Counter::new(&["outcome"]),
             shop_pages: Counter::new(&["outcome"]),
@@ -364,6 +366,12 @@ impl Metrics {
         self.flight_provider_answers.add(&[provider, outcome]);
     }
 
+    /// A tap on a priority chip: which priority (`balanced` for none), and
+    /// `ok`, `expired`, `refused` or `failed`.
+    pub fn flight_rerank(&self, priority: &str, outcome: &str) {
+        self.flight_reranks.add(&[priority, outcome]);
+    }
+
     /// A run's tokens, as the provider reported them, when the run closes.
     pub fn model_tokens(&self, tokens: crate::store::Tokens) {
         let n = |v: i64| u64::try_from(v).unwrap_or(0);
@@ -485,6 +493,7 @@ impl Metrics {
         self.shop_pages.render(&mut out, "scout_shop_desk_pages_total", "Pages the shop desk was asked to read in a browser, by what came of it: offer (a page wrote the price reported), unverified (none did), nothing (no price reported), refused (the address is one no session opens, or the session was over at its first page), failed (no session could be opened).");
         self.compared_offers.render(&mut out, "scout_compared_offers_total", "Offers compare_prices ranked, by where their shipping came from: offer (the model handed it over), delivery_page (the shop's kept terms) or unknown.");
         self.flight_provider_answers.render(&mut out, "scout_flight_provider_answers_total", "Answers to one flight search by provider and what it was: flights, empty or failed. Nuitee answers its own upstream failures as empty.");
+        self.flight_reranks.render(&mut out, "scout_flight_rerank_total", "Taps on a priority chip under a flight answer, by priority and what came of it: ok, expired, refused or failed.");
         self.search_results.render(&mut out, "scout_search_results_total", "Hits from search_web calls, by source (kagi_N is the Nth query, kagi_1 the user's own) and what became of them: kept for the model, a duplicate of an earlier entry, or cut for want of room.");
         self.model_calls.render(&mut out, "scout_model_calls_total", "Model calls, one per target tried, by role, provider, model and how each ended: ok, cached, empty (all reasoning, nothing said), failed, timeout.");
         self.model_call_tokens.render(&mut out, "scout_model_call_tokens_total", "Tokens the model calls used, by role, provider, model and kind; cached is part of input and reasoning part of output.");

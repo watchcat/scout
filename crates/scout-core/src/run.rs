@@ -12,7 +12,9 @@ use rig::streaming::{StreamedAssistantContent, StreamingChat};
 /// ordinary thing to do. Each channel words it itself rather than core
 /// writing chat copy.
 pub enum RunOutcome {
-    Answered(String),
+    /// The reply, and the priority chips to draw under it when the run's
+    /// flight searches were one journey that can be ranked again.
+    Answered { reply: String, chips: Option<crate::rerank::Chips> },
     Busy,
     /// Every slot was taken by someone else's run for the whole of
     /// `QUEUE_WAIT`. Nothing was spent. Distinct from `Busy`, which is
@@ -478,7 +480,8 @@ async fn run_with(
         cut_short,
     )
     .await;
-    Ok(RunOutcome::Answered(reply))
+    let chips = crate::rerank::chips_for(core, account_id, run_id).await;
+    Ok(RunOutcome::Answered { reply, chips })
 }
 
 /// `agent.chat`, with the tokens the turn used added to the run's: rig's
@@ -1176,7 +1179,7 @@ mod tests {
         let ran = a_run_against(&llm).await;
 
         match ran.outcome.as_ref().expect("a run with a corrected answer must not fail") {
-            RunOutcome::Answered(reply) => assert_eq!(reply, "Added the church to Thursday 24/9 at 15:00."),
+            RunOutcome::Answered { reply, .. } => assert_eq!(reply, "Added the church to Thursday 24/9 at 15:00."),
             _ => panic!("a run that produced an answer must answer"),
         }
         // The turn went to the agent with its tools, not a write-up without.
@@ -1236,7 +1239,7 @@ mod tests {
             "the write-up is not in the trace: {rows:?}"
         );
         match ran.outcome.expect("a run with an answer in it must not fail") {
-            RunOutcome::Answered(reply) => {
+            RunOutcome::Answered { reply, .. } => {
                 assert!(reply.contains("Which segments"), "the answer was lost: {reply:?}")
             }
             _ => panic!("a run that produced text must answer"),

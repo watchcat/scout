@@ -1,6 +1,7 @@
 # Flight priority chips
 
-Status: design, not yet planned or built. Written 29 December 2026.
+Status: design agreed 29 December 2026; the plan is
+`docs/superpowers/plans/2026-12-29-flight-priority-chips.md`. Not built.
 
 ## Purpose
 
@@ -77,8 +78,8 @@ the cheapest fare would cost the same as one at double.
 
 **Hours.** Local times, read from `departing_at_local` and
 `arriving_at_local`, which are already local to their own airports. A
-departure between 07:00 and 21:59 costs nothing; an arrival between 07:00 and
-23:00 costs nothing. Outside the window the cost rises linearly with the
+departure between 07:00 and 22:00 costs nothing; an arrival between 06:00 and
+22:00 costs nothing. Outside the window the cost rises linearly with the
 distance to the nearest edge and reaches 1.0 at four hours out. A flight's
 value is the worst of its legs' departures and arrivals. A time that does not
 parse costs nothing and is not guessed.
@@ -294,16 +295,21 @@ in a shared thread, one person's taste must not re-rank another's searches.
 - Chips on flexible-date answers, multi-city trips and fare-watch messages.
 - Persisting offers across a restart.
 
-## Open questions
+## Settled with the owner
 
-1. **Language.** The model answers in the traveller's language; the renderer
-   writes English. Either the labels are translated for the languages Scout
-   is used in, or version one ships in English only and says so here.
-2. **Where the hours window sits.** 07:00–21:59 for departures and
-   07:00–23:00 for arrivals are a first guess, not a measurement.
-3. **Whether `Answered` changing shape touches the mirror and shared-thread
-   paths** in the web chat. Both bind the outcome today and must be read
-   before the plan is written.
-4. **Nuitee rows.** With the provider back on, a live price that cannot be
-   paid here can win "Best for you". The wording covers it, but whether a
-   bookable fare should break ties ahead of a cheaper live one is undecided.
+1. **Language.** The re-ranked message is English only in this version. The
+   model's own answers stay in the traveller's language.
+2. **The hours window.** Departures 07:00–22:00, arrivals 06:00–22:00.
+3. **Nuitee rows.** A bookable fare gets no preference over a cheaper live
+   one. Ties go to the lower price; the wording carries the difference.
+
+## Checked before planning
+
+`RunOutcome::Answered` is bound in four places: the two Telegram handlers in
+`bot.rs` (a test there counts them), `end_frame` in the web chat, and the
+tests in `run.rs`. Nothing else reads it.
+
+The web chat's mirror sends a thread's transcript to Telegram through an
+outbox. A mirrored answer carries no chips in this version: the chips belong
+to the channel the question was asked in. The two turns a tap appends are
+transcript like any other and are mirrored as text.

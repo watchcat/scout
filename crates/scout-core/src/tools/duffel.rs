@@ -939,7 +939,11 @@ pub fn rank_with(
         ));
     }
     let mut picks = group(&rows, &mut notes);
-    if let Some(ranked) = priority.and_then(|p| crate::tools::priority::rank_for(&rows, p)) {
+    // Ranked from the rows nothing else beats on all four counts: the same
+    // set a tap on a chip ranks, so a search and a press on the chip it
+    // already shows as active give the same flights.
+    let contenders = priority.map(|_| crate::tools::priority::undominated(rows.clone())).unwrap_or_default();
+    if let Some(ranked) = priority.and_then(|p| crate::tools::priority::rank_for(&contenders, p)) {
         notes.push(format!(
             "the picks under best_for_you are ranked for {}, the traveller's saved priority — \
              present that group first under the heading \"Best for you\" and say what it was \
@@ -2631,7 +2635,14 @@ mod tests {
         assert!(ranked.picks.balanced.is_empty());
         let mut shown: Vec<String> = ranked.picks.all().into_iter().map(|f| f.offer_id).collect();
         shown.sort_unstable();
-        assert_eq!(shown, vec!["cheap", "half", "nonstop", "swiss"], "all four, each once");
+        let before = shown.len();
+        shown.dedup();
+        assert_eq!(shown.len(), before, "nothing is shown twice");
+        // An anchor is the true extreme or it is absent: the cheapest and
+        // the quickest are both among the best three here, so neither
+        // heading is drawn and the fourth fare is not dressed up as one.
+        assert!(ranked.picks.cheapest.iter().all(|f| f.offer_id == "cheap"));
+        assert!(ranked.picks.fastest.iter().all(|f| f.offer_id == "nonstop"));
         assert!(
             ranked.notes.iter().any(|n| n.contains("ranked for fewer stops")),
             "the reply is told what it was ranked for: {:?}",
@@ -2643,6 +2654,21 @@ mod tests {
         assert_eq!(plain, rank(rows()).unwrap());
         assert!(plain.picks.best_for_you.is_empty());
         assert!(!serde_json::to_string(&plain.picks).unwrap().contains("best_for_you"));
+    }
+
+    #[test]
+    fn a_saved_priority_ranks_only_what_nothing_else_beats_on_every_count() {
+        use crate::tools::priority::Priority;
+        // `twin` is dearer and slower than `a` and no better on stops or
+        // hours. A tap would never show it, so a search must not either.
+        let ranked = rank_with(
+            vec![option("a", 500.0, 600), option("twin", 505.0, 605), option("b", 300.0, 900), option("c", 400.0, 700)],
+            Some(Priority::Faster),
+        )
+        .unwrap();
+        let shown = ranked.picks.all();
+        assert!(shown.iter().all(|f| f.offer_id != "twin"), "{:?}", ids(&shown));
+        assert_eq!(shown.len(), 3, "the three that are each best at something");
     }
 
     #[test]

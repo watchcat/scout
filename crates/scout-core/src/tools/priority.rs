@@ -262,6 +262,13 @@ pub fn score(costs: Costs, priority: Priority) -> f64 {
     .sqrt()
 }
 
+/// The score with nothing preferred: every cost weighs the same. What a
+/// kept set is cut by when it is too large, so the rows lost are the ones
+/// furthest from good on every count, whatever is pressed later.
+pub fn plain_score(costs: Costs) -> f64 {
+    (costs.price.powi(2) + costs.time.powi(2) + costs.stops.powi(2) + costs.hours.powi(2)).sqrt()
+}
+
 /// Drops every flight that another beats or equals on all four costs and
 /// beats on at least one. Order of the survivors is the order given.
 ///
@@ -298,9 +305,12 @@ pub struct PriorityPicks {
     pub priority: Priority,
     /// Up to `BEST_FOR_YOU`, best score first.
     pub best: Vec<Flight>,
-    /// The lowest price not already in `best`.
+    /// The lowest price of all, unless `best` already holds it. Never the
+    /// next one down: a heading that says Cheapest over a flight that is
+    /// not would be a lie told in a label.
     pub cheapest: Option<Flight>,
-    /// The shortest stated duration not already in `best` or `cheapest`.
+    /// The shortest stated duration of all, unless `best` or `cheapest`
+    /// already holds it.
     pub fastest: Option<Flight>,
 }
 
@@ -330,27 +340,27 @@ pub fn rank_for(flights: &[Flight], priority: Priority) -> Option<PriorityPicks>
     });
     let best: Vec<Flight> =
         scores.iter().take(BEST_FOR_YOU).map(|(index, _)| flights[*index].clone()).collect();
-    // The anchors stay so the traveller can see what the priority costs —
-    // but nothing is shown twice, so each skips what is already held.
+    // The anchors stay so the traveller can see what the priority costs.
+    // Each is the true extreme of the whole set or it is absent: when the
+    // cheapest flight is already under Best for you, there is no Cheapest
+    // heading, never the next fare down wearing its name.
     let shown = |flight: &Flight| best.iter().any(|held| held.offer_id == flight.offer_id);
     let cheapest = flights
         .iter()
-        .filter(|flight| !shown(flight))
         .min_by(|a, b| a.price.total_cmp(&b.price).then_with(|| a.offer_id.cmp(&b.offer_id)))
+        .filter(|flight| !shown(flight))
         .cloned();
-    let cheapest_id = cheapest.as_ref().map(|flight| flight.offer_id.as_str());
     let fastest = flights
         .iter()
-        .filter(|flight| {
-            flight.total_minutes.is_some()
-                && !shown(flight)
-                && cheapest_id != Some(flight.offer_id.as_str())
-        })
+        .filter(|flight| flight.total_minutes.is_some())
         .min_by(|a, b| {
             a.total_minutes
                 .cmp(&b.total_minutes)
                 .then_with(|| a.price.total_cmp(&b.price))
                 .then_with(|| a.offer_id.cmp(&b.offer_id))
+        })
+        .filter(|flight| {
+            !shown(flight) && cheapest.as_ref().is_none_or(|held| held.offer_id != flight.offer_id)
         })
         .cloned();
     Some(PriorityPicks { priority, best, cheapest, fastest })
@@ -607,13 +617,37 @@ mod tests {
         let picks = rank_for(&flights, Priority::Cheaper).expect("five flights rank");
         let best: Vec<&str> = picks.best.iter().map(|flight| flight.offer_id.as_str()).collect();
         assert_eq!(best, ["a", "b", "c"]);
-        // The cheapest and fastest overall are already in `best`, so the
-        // anchors fall through to the next rows out.
-        assert_eq!(picks.cheapest.as_ref().map(|flight| flight.offer_id.as_str()), Some("d"));
-        assert_eq!(picks.fastest.as_ref().map(|flight| flight.offer_id.as_str()), Some("e"));
+        // The cheapest and the fastest of all are already in `best`, so
+        // there is no anchor: the 500 fare is not "Cheapest" for being the
+        // cheapest one left over.
+        assert!(picks.cheapest.is_none());
+        assert!(picks.fastest.is_none());
         let all = picks.all();
         let shown: Vec<&str> = all.iter().map(|flight| flight.offer_id.as_str()).collect();
-        assert_eq!(shown, ["a", "b", "c", "d", "e"]);
+        assert_eq!(shown, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn an_anchor_is_the_true_extreme_or_it_is_absent() {
+        // Five nonstops and one cheap, slow, two-stop fare. Fewer stops
+        // keeps the cheap one out of the best three, so it is the anchor.
+        let flights = vec![
+            flight("slow", 80.0, Some(2000), &legs(&[2, 2])),
+            flight("a", 300.0, Some(600), &legs(&[0, 0])),
+            flight("b", 310.0, Some(590), &legs(&[0, 0])),
+            flight("c", 320.0, Some(580), &legs(&[0, 0])),
+            flight("d", 330.0, Some(570), &legs(&[0, 0])),
+        ];
+        let picks = rank_for(&flights, Priority::FewerStops).expect("five flights rank");
+        assert!(picks.best.iter().all(|f| f.offer_id != "slow"));
+        assert_eq!(picks.cheapest.as_ref().map(|f| f.offer_id.as_str()), Some("slow"));
+        // The quickest of all is `d`. It is shown under Fastest only if the
+        // best three left it out; otherwise the heading is not drawn.
+        let d_in_best = picks.best.iter().any(|f| f.offer_id == "d");
+        assert_eq!(picks.fastest.as_ref().map(|f| f.offer_id.as_str()), (!d_in_best).then_some("d"));
+        for anchor in [&picks.cheapest, &picks.fastest].into_iter().flatten() {
+            assert!(picks.best.iter().all(|f| f.offer_id != anchor.offer_id), "nothing twice");
+        }
     }
 
     #[test]

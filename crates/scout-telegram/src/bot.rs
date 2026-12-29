@@ -1439,22 +1439,36 @@ async fn handle_press(bot: Bot, q: teloxide::types::CallbackQuery, app: Arc<App>
     bot.answer_callback_query(q.id.clone()).await?;
     tracing::info!(account_id, run_id = press.run_id, priority = ?press.choice, "flights re-ranked from a chip");
 
-    let markup = crate::chips::markup(ranked.chips);
+    let markup = crate::chips::ranking_markup(ranked.chips);
     // An inaccessible message — too old, or deleted — has no chat to
     // answer in; the ranking is saved in the thread all the same.
     let Some(message) = q.message.as_ref().and_then(|m| m.regular_message()) else {
         return Ok(());
     };
     let chat_id = message.chat.id;
-    if crate::chips::is_reranked(message.text().unwrap_or_default()) {
+    // Which kind of message was pressed is said by the button, never read
+    // from the message's words: the model is told to open an answer with
+    // what it was ranked for, and its answer must not be written over. A
+    // ranking too long for one message is sent, not edited in.
+    let on_ranking = q.data.as_deref().is_some_and(crate::chips::pressed_on_ranking)
+        && ranked.text.chars().count() <= TELEGRAM_LIMIT;
+    if on_ranking {
         if let Err(e) = bot.edit_message_text(chat_id, message.id, &ranked.text).reply_markup(markup).await {
             // Pressing the chip that is already active changes nothing,
             // and Telegram calls that an error.
             tracing::debug!(error = %e, "could not edit a ranking in place");
         }
-    } else if let Some(sent) = send_chunked(&bot, &app, chat_id, &ranked.text).await? {
-        if let Err(e) = bot.edit_message_reply_markup(chat_id, sent).reply_markup(markup).await {
-            tracing::warn!(error = %e, chat_id = chat_id.0, "could not add the chips to a ranking");
+    } else {
+        if let Some(sent) = send_chunked(&bot, &app, chat_id, &ranked.text).await? {
+            if let Err(e) = bot.edit_message_reply_markup(chat_id, sent).reply_markup(markup).await {
+                tracing::warn!(error = %e, chat_id = chat_id.0, "could not add the chips to a ranking");
+            }
+        }
+        // The answer keeps its own chips, its open-trip button with them,
+        // and is redrawn so its tick is not left on the old priority.
+        let redrawn = crate::chips::refreshed(message.reply_markup(), ranked.chips);
+        if let Err(e) = bot.edit_message_reply_markup(chat_id, message.id).reply_markup(redrawn).await {
+            tracing::debug!(error = %e, "could not redraw an answer's chips");
         }
     }
     record_own_turn(&app.core, account_id, chat_id.0).await;

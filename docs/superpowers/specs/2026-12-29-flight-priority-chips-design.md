@@ -344,6 +344,48 @@ transcript like any other and are mirrored as text.
   worked table is a return.
 - **The schema step is 37.**
 
+## What a review found, and what was done
+
+An independent review of the branch found two faults that would have
+shipped wrong answers, and five more worth fixing. All are fixed, each with
+a test.
+
+- **"Cheapest" and "Fastest" named flights that were neither.** Each anchor
+  was the best of what Best for you had left over, so with the true cheapest
+  already in the best three the heading went to the next fare down. An
+  anchor is now the true extreme of the whole set or it is not drawn.
+  Decision 4 reads "one, as an anchor"; it is at most one.
+- **A Telegram press could write over the model's answer.** Which message
+  was pressed was read from its first words, and the model is told to open
+  with what the answer was ranked for. The button now says it: a chip under
+  a ranking carries `:r` after its code.
+- **A search with a saved priority and a press on the same chip ranked
+  different sets.** The search now drops dominated rows first, as a press
+  does.
+- **The 200-row cap kept the cheapest rows**, which loses the quick, direct,
+  dear end. It now cuts by distance from good on all four counts and always
+  keeps the cheapest and the quickest.
+- **The web press mirrored the reader's current thread**, not the one the
+  turns were written to.
+- **Pressing the chip already in force wrote two more turns each time.** A
+  ranking that is already the last thing said is not written again.
+- **A press refused as busy spent one of the set's thirty taps.** It is
+  given back.
+
+Also from the review: the pooled set filters by currency before choosing
+the firmer copy; expired sets are evicted when a run ends as well as when a
+search runs; the web page ignores an answer to a press once the reader has
+switched thread; a press under an answer redraws that answer's tick and
+keeps its open-trip button.
+
+Left as they are, knowingly:
+
+- The thirty-first press says the fares have expired. It is the tap limit.
+- The priority is saved a statement before the turns are, outside a
+  transaction. A failed write after it leaves the priority changed.
+- `RankableRuns::add` reads and then writes. Tool calls in a run are
+  sequential today, so nothing races it.
+
 ## Not yet done
 
 - **The weight is unmeasured.** `PRIORITY_WEIGHT` is 2.0 and is pinned only by

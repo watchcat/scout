@@ -15,6 +15,10 @@ pub struct Press {
     pub choice: Option<Priority>,
 }
 
+/// What a chip under a ranking carries after its code. A chip under the
+/// model's own answer carries nothing there.
+const ON_RANKING: &str = ":r";
+
 /// The callback data a chip carries: `pr:<run_id>:<code>`, where the code is
 /// the priority's one letter, or `b` for Balanced. Its own `pr:` family, so
 /// it can never be mistaken for an arrival decision.
@@ -26,6 +30,7 @@ pub fn callback_data(press: Press) -> String {
 /// The press some callback data asks for. `None` for every other family and
 /// every malformed value, which the handler answers by doing nothing.
 pub fn parse_callback(data: &str) -> Option<Press> {
+    let data = data.strip_suffix(ON_RANKING).unwrap_or(data);
     let (run, code) = data.strip_prefix("pr:")?.split_once(':')?;
     let run_id: i64 = run.parse().ok()?;
     let code: char = code.parse().ok()?;
@@ -38,14 +43,34 @@ pub fn parse_callback(data: &str) -> Option<Press> {
     })
 }
 
-/// Two chips a row — Cheaper, Faster / Fewer stops, Better hours — with
-/// Balanced on a third row only while a priority is in force, since with
-/// nothing active there is nothing to clear. The active chip carries a tick,
-/// so the row reads as the current choice rather than four fresh offers.
+/// Whether the chip pressed sits under a ranking this bot wrote, which a
+/// press replaces, and not under the model's own answer, which it leaves
+/// standing. Said by the button itself: the model is told to open an
+/// answer with what it was ranked for, so the words of a message cannot
+/// tell the two apart.
+pub fn pressed_on_ranking(data: &str) -> bool {
+    data.ends_with(ON_RANKING) && parse_callback(data).is_some()
+}
+
+/// The chips for under the model's answer. Two a row — Cheaper, Faster /
+/// Fewer stops, Better hours — with Balanced on a third row only while a
+/// priority is in force, since with nothing active there is nothing to
+/// clear. The active chip carries a tick, so the row reads as the current
+/// choice rather than four fresh offers.
 pub fn markup(chips: Chips) -> InlineKeyboardMarkup {
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
-    for pair in Priority::ALL.chunks(2) {
-        rows.push(
+    InlineKeyboardMarkup::new(rows(chips, ""))
+}
+
+/// The same chips, for under a ranking.
+pub fn ranking_markup(chips: Chips) -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup::new(rows(chips, ON_RANKING))
+}
+
+fn rows(chips: Chips, suffix: &str) -> Vec<Vec<InlineKeyboardButton>> {
+    let data = |choice: Option<Priority>| format!("{}{suffix}", callback_data(Press { run_id: chips.run_id, choice }));
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Priority::ALL
+        .chunks(2)
+        .map(|pair| {
             pair.iter()
                 .map(|&priority| {
                     let label = if chips.active == Some(priority) {
@@ -53,22 +78,27 @@ pub fn markup(chips: Chips) -> InlineKeyboardMarkup {
                     } else {
                         priority.label().to_string()
                     };
-                    let data = callback_data(Press {
-                        run_id: chips.run_id,
-                        choice: Some(priority),
-                    });
-                    InlineKeyboardButton::callback(label, data)
+                    InlineKeyboardButton::callback(label, data(Some(priority)))
                 })
-                .collect(),
-        );
-    }
+                .collect()
+        })
+        .collect();
     if chips.active.is_some() {
-        let data = callback_data(Press {
-            run_id: chips.run_id,
-            choice: None,
-        });
-        rows.push(vec![InlineKeyboardButton::callback("Balanced", data)]);
+        rows.push(vec![InlineKeyboardButton::callback("Balanced", data(None))]);
     }
+    rows
+}
+
+/// The keyboard of the answer a press landed under, with its chips redrawn
+/// for the priority now in force and every other row (the open-trip
+/// button) kept as it was.
+pub fn refreshed(existing: Option<&InlineKeyboardMarkup>, chips: Chips) -> InlineKeyboardMarkup {
+    use teloxide::types::InlineKeyboardButtonKind::CallbackData;
+    let is_chip = |row: &Vec<InlineKeyboardButton>| {
+        row.iter().any(|b| matches!(&b.kind, CallbackData(data) if parse_callback(data).is_some()))
+    };
+    let mut rows = rows(chips, "");
+    rows.extend(existing.map(|m| m.inline_keyboard.clone()).unwrap_or_default().into_iter().filter(|row| !is_chip(row)));
     InlineKeyboardMarkup::new(rows)
 }
 
@@ -78,13 +108,6 @@ pub fn under_answer(chips: Option<Chips>, open: Option<InlineKeyboardMarkup>) ->
     let mut rows = chips.map(|c| markup(c).inline_keyboard).unwrap_or_default();
     rows.extend(open.map(|o| o.inline_keyboard).unwrap_or_default());
     (!rows.is_empty()).then(|| InlineKeyboardMarkup::new(rows))
-}
-
-/// Whether a press landed on a message this module wrote. A press there
-/// replaces that message; a press under the model's own answer leaves the
-/// answer standing and sends the ranking below it.
-pub fn is_reranked(text: &str) -> bool {
-    text.starts_with("Ranked for ")
 }
 
 #[cfg(test)]
@@ -103,11 +126,41 @@ mod tests {
     }
 
     #[test]
-    fn a_press_on_a_reranked_message_edits_it_and_one_on_an_answer_sends_a_new_one() {
-        assert!(is_reranked("Ranked for fewer stops\n\nBest for you"));
-        assert!(is_reranked("Ranked for balance\n\nCheapest"));
-        assert!(!is_reranked("Flights Amsterdam to Milan, ranked for you"));
-        assert!(!is_reranked(""));
+    fn a_chip_under_a_ranking_says_so_and_one_under_an_answer_does_not() {
+        let chips = Chips { run_id: 12, active: Some(Priority::Faster) };
+        for (markup, on_ranking) in [(markup(chips), false), (ranking_markup(chips), true)] {
+            for button in markup.inline_keyboard.iter().flatten() {
+                let teloxide::types::InlineKeyboardButtonKind::CallbackData(data) = &button.kind else {
+                    panic!("a chip is a callback button");
+                };
+                assert_eq!(pressed_on_ranking(data), on_ranking, "{data}");
+                assert!(data.len() <= 64);
+                // Either way it is the same press.
+                assert_eq!(parse_callback(data).map(|p| p.run_id), Some(12));
+            }
+        }
+        assert_eq!(parse_callback("pr:12:s:r"), Some(Press { run_id: 12, choice: Some(Priority::FewerStops) }));
+        // The words of a message decide nothing: only the button does.
+        assert!(!pressed_on_ranking("pr:12:s"));
+        assert!(!pressed_on_ranking("arr:add:3:r"));
+        assert!(!pressed_on_ranking("Ranked for fewer stops"));
+        let largest = format!("{}:r", callback_data(Press { run_id: i64::MAX, choice: None }));
+        assert!(largest.len() <= 64 && pressed_on_ranking(&largest));
+    }
+
+    #[test]
+    fn the_answers_keyboard_is_redrawn_for_the_new_priority_and_keeps_its_other_rows() {
+        let open = vec![InlineKeyboardButton::callback("Open Lisbon", "x")];
+        let before = under_answer(Some(Chips { run_id: 12, active: None }), Some(InlineKeyboardMarkup::new(vec![open.clone()]))).unwrap();
+
+        let after = refreshed(Some(&before), Chips { run_id: 12, active: Some(Priority::Cheaper) });
+
+        assert_eq!(after.inline_keyboard.len(), 4, "two rows of chips, Balanced, then the trip");
+        assert_eq!(after.inline_keyboard[0][0].text, "✓ Cheaper");
+        assert_eq!(after.inline_keyboard[2][0].text, "Balanced");
+        assert_eq!(after.inline_keyboard[3], open);
+        // Nothing to keep is fine too.
+        assert_eq!(refreshed(None, Chips { run_id: 12, active: None }).inline_keyboard.len(), 2);
     }
 
     use teloxide::types::InlineKeyboardButtonKind;

@@ -30,6 +30,10 @@ pub struct Chips {
 pub struct Reranked {
     pub text: String,
     pub chips: Chips,
+    /// The thread the two turns were written to: the search's, which is
+    /// not always the one the presser has open by now. For the mirror.
+    #[serde(skip)]
+    pub conversation_id: i64,
 }
 
 /// Why a tap changed nothing. Each sentence is what the presser is shown.
@@ -71,7 +75,11 @@ fn render_balanced(picks: &Picks) -> String {
 
 /// The chips a finished run should offer, if its searches were one journey.
 pub(crate) async fn chips_for(core: &Core, account_id: i64, run_id: i64) -> Option<Chips> {
-    if !core.deps.rankable.offers_chips(run_id, std::time::Instant::now()) {
+    let now = std::time::Instant::now();
+    // Here as well as in the search tool: a pod nobody searches on would
+    // otherwise hold its last sets for as long as it runs.
+    core.deps.rankable.evict_expired(now);
+    if !core.deps.rankable.offers_chips(run_id, now) {
         return None;
     }
     Some(Chips { run_id, active: saved_priority(core, account_id).await })
@@ -149,6 +157,8 @@ async fn rerank_inner(
     // A run writes its history back when it ends, from a snapshot it took
     // when it began. Two turns slipped in between would be written over.
     let Some(_guard) = crate::run::begin_run(&core.deps.running, kept.conversation_id) else {
+        // The press answered nothing, so it is not one of the set's taps.
+        core.deps.rankable.give_back(run_id);
         return Err(RerankError::Busy);
     };
 
@@ -166,8 +176,17 @@ async fn rerank_inner(
     let store = core.deps.store.clone();
     let conversation_id = kept.conversation_id;
     let turns = [LlmMessage::user(said(choice)), LlmMessage::assistant(&text)];
+    let said_again = text.clone();
     blocking(move || {
         store.set_flight_priority(account_id, choice)?;
+        // Pressing the chip that is already in force draws the ranking
+        // already at the foot of the thread. Writing it down again, up to
+        // thirty times, would fill the history the model reads next with
+        // copies of one answer.
+        let last = crate::session::transcript_of(&store, conversation_id)?.pop();
+        if last.is_some_and(|turn| turn.role == scout_api::Role::Scout && turn.text == said_again) {
+            return Ok(());
+        }
         let tap = store.open_run(account_id, conversation_id)?;
         crate::session::append_history(&store, conversation_id, Some(tap), &turns)?;
         store.close_run(tap, "reranked", None, None)
@@ -176,7 +195,62 @@ async fn rerank_inner(
     // After the write: a flight nobody was shown must not become bindable.
     core.deps.shown.remember(conversation_id, shown, now);
 
-    Ok(Reranked { text, chips: Chips { run_id, active: choice } })
+    Ok(Reranked { text, chips: Chips { run_id, active: choice }, conversation_id })
+}
+
+/// Keeps three made-up flights for a new run in a new thread of
+/// `account_id`, and returns the run and the thread. For another crate's
+/// tests, which cannot build a flight: its type is private to this one.
+#[doc(hidden)]
+pub fn keep_sample_for_test(core: &Core, account_id: i64) -> anyhow::Result<(i64, i64)> {
+    use crate::tools::duffel::{Flight, Leg, PriceStatus, Source};
+    let store = core.store();
+    let conversation_id = store.start_conversation(account_id, "direct")?;
+    let run_id = store.open_run(account_id, conversation_id)?;
+    let flight = |id: &str, price: f64, minutes: u32, stops: u32| Flight {
+        offer_id: id.to_string(),
+        source: Source::Duffel,
+        price_status: PriceStatus::Bookable,
+        self_transfer: false,
+        airline: format!("Air {id}"),
+        price,
+        currency: "EUR".to_string(),
+        legs: vec![Leg {
+            origin: "AMS".into(),
+            destination: "HKG".into(),
+            departing_at_local: "2027-02-26T10:00:00".into(),
+            arriving_at_local: "2027-02-27T09:00:00".into(),
+            duration_minutes: Some(minutes),
+            duration: Some(format!("{minutes}m")),
+            stops,
+            flights: vec![format!("XX{id}")],
+            connections: Vec::new(),
+            itinerary: format!("AMS ✈ HKG via {id}"),
+        }],
+        total_minutes: Some(minutes),
+        total_duration: Some(format!("{minutes}m")),
+        checked_bags: Some(1),
+        carry_on_bags: Some(1),
+        expires_at: None,
+    };
+    let journey = crate::tools::rankable::Journey {
+        origin: "AMS".into(),
+        destination: "HKG".into(),
+        departure_date: "2027-02-26".into(),
+        return_date: None,
+        adults: 1,
+        cabin_class: "economy".into(),
+    };
+    core.deps.rankable.add(
+        run_id,
+        account_id,
+        conversation_id,
+        Some(journey),
+        "EUR",
+        vec![flight("cheap", 400.0, 900, 1), flight("nonstop", 520.0, 600, 0), flight("mid", 450.0, 800, 1)],
+        std::time::Instant::now(),
+    );
+    Ok((run_id, conversation_id))
 }
 
 #[cfg(test)]
@@ -348,6 +422,57 @@ mod tests {
         rerank(&core, account_id, run_id, Some(Priority::Cheaper)).await.unwrap();
         // And the tap let go of the thread when it was done.
         assert!(crate::run::begin_run(&core.deps.running, conversation_id).is_some());
+    }
+
+    #[tokio::test]
+    async fn pressing_the_chip_already_in_force_writes_nothing_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _metrics, account_id, conversation_id, run_id) = searched(&dir);
+
+        let first = rerank(&core, account_id, run_id, Some(Priority::FewerStops)).await.unwrap();
+        for _ in 0..3 {
+            let again = rerank(&core, account_id, run_id, Some(Priority::FewerStops)).await.unwrap();
+            assert_eq!(again.text, first.text);
+        }
+        assert_eq!(crate::session::transcript_of(&core.store(), conversation_id).unwrap().len(), 2);
+
+        // A different chip is a different answer, and is written down.
+        rerank(&core, account_id, run_id, Some(Priority::Cheaper)).await.unwrap();
+        assert_eq!(crate::session::transcript_of(&core.store(), conversation_id).unwrap().len(), 4);
+        // And going back is too: the last thing said was something else.
+        rerank(&core, account_id, run_id, Some(Priority::FewerStops)).await.unwrap();
+        assert_eq!(crate::session::transcript_of(&core.store(), conversation_id).unwrap().len(), 6);
+    }
+
+    #[tokio::test]
+    async fn a_press_refused_as_busy_is_not_one_of_the_sets_taps() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _metrics, account_id, conversation_id, run_id) = searched(&dir);
+        let running = crate::run::begin_run(&core.deps.running, conversation_id).unwrap();
+        for _ in 0..(crate::tools::rankable::MAX_TAPS + 5) {
+            assert!(matches!(rerank(&core, account_id, run_id, None).await, Err(RerankError::Busy)));
+        }
+        drop(running);
+        rerank(&core, account_id, run_id, Some(Priority::Cheaper)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn balanced_from_a_tap_names_the_flights_the_search_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _metrics, account_id, _conversation_id, run_id) = searched(&dir);
+        let searched = crate::tools::duffel::rank(vec![
+            flight("cheap", 400.0, 900, 1),
+            flight("nonstop", 520.0, 600, 0),
+            flight("mid", 450.0, 800, 1),
+        ])
+        .unwrap();
+
+        let out = rerank(&core, account_id, run_id, None).await.unwrap();
+
+        for shown in searched.picks.all() {
+            assert!(out.text.contains(&format!("Air {}", shown.offer_id)), "{} is missing from:\n{}", shown.offer_id, out.text);
+        }
+        assert_eq!(out.conversation_id, _conversation_id);
     }
 
     #[tokio::test]

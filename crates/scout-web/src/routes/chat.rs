@@ -613,7 +613,10 @@ async fn rerank(
         Ok(ranked) => {
             // The two turns are transcript like any other, so a mirrored
             // phone gets them as it gets every answer.
-            queue_thread(&auth, account_id).await;
+            // By the thread they were written to, not the one this reader
+            // has open now: the two can differ, and queueing the current
+            // one would send the phone a thread nothing happened in.
+            queue_conversation(&auth, account_id, ranked.conversation_id).await;
             axum::Json(ranked).into_response()
         }
         Err(refused) => {
@@ -1705,6 +1708,38 @@ mod tests {
 
         let res = post_json_with_cookie(&app, "/chat/runs/12/rerank", &cookie, Some(&csrf), r#"{"priority":null}"#).await;
         assert_eq!(res.status(), StatusCode::GONE, "Balanced is a tap like the others");
+    }
+
+    #[tokio::test]
+    async fn a_press_ranks_for_its_owner_and_is_refused_to_anybody_else() {
+        let (app, core, _dir) = test_app_with_a_round().await;
+        let owner = admitted(&core, "777").await;
+        let other = admitted(&core, "888").await;
+        let (run_id, _thread) = scout_core::rerank::keep_sample_for_test(&core, owner).unwrap();
+        let uri = format!("/chat/runs/{run_id}/rerank");
+        let press = r#"{"priority":"fewer_stops"}"#;
+
+        let (cookie, csrf) = signed_in(other);
+        let res = post_json_with_cookie(&app, &uri, &cookie, Some(&csrf), press).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert_eq!(scout_core::rerank::saved_priority(&core, other).await, None);
+        assert_eq!(scout_core::rerank::saved_priority(&core, owner).await, None);
+
+        let (cookie, csrf) = signed_in(owner);
+        let res = post_json_with_cookie(&app, &uri, &cookie, Some(&csrf), press).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(body["text"].as_str().unwrap().starts_with("Ranked for fewer stops\n\nBest for you\nAir nonstop"), "{body}");
+        assert_eq!(body["chips"], serde_json::json!({"run_id": run_id, "active": "fewer_stops"}));
+        assert!(body.get("conversation_id").is_none(), "the thread's id is the server's business");
+        assert_eq!(scout_core::rerank::saved_priority(&core, owner).await, Some(scout_core::rerank::Priority::FewerStops));
+
+        // And a reload is told this run still takes a press.
+        let res = get_with_cookie(&app, "/chat/chips", &cookie).await;
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let live: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(live, serde_json::json!([{"run_id": run_id, "active": "fewer_stops"}]));
     }
 
     #[test]

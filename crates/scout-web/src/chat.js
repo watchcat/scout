@@ -1740,6 +1740,10 @@ function start() {
     if (box.dataset.busy) return
     box.dataset.busy = '1'
     hideNotice()
+    // The thread on screen when the chip was pressed. The answer belongs
+    // to it; if the reader has moved on by the time it arrives, the turns
+    // are in that thread's history and are not drawn into this one.
+    const pressedIn = currentThread
     let status = 0
     let body = null
     try {
@@ -1755,6 +1759,7 @@ function start() {
     }
     delete box.dataset.busy
     const out = afterRerank(status, body)
+    if (pressedIn !== currentThread) return
     if (out.notice) {
       showNotice(out.notice)
       if (out.gone) box.remove()

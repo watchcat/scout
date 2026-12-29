@@ -251,6 +251,14 @@ impl RankableRuns {
         })
     }
 
+    /// Gives back the tap a `take` counted, for a press that was refused
+    /// afterwards and so answered nothing.
+    pub fn give_back(&self, run_id: i64) {
+        if let Some(mut entry) = self.runs.get_mut(&run_id) {
+            entry.taps = entry.taps.saturating_sub(1);
+        }
+    }
+
     /// Drops runs whose offers have expired. Called from the maintenance
     /// pass beside `shown`, so the map cannot grow without bound.
     pub fn evict_expired(&self, now: Instant) {
@@ -261,12 +269,34 @@ impl RankableRuns {
 /// One pooled set: a single row per journey, in the first search's
 /// currency, with dominated rows dropped and the cheapest survivors kept.
 fn pool(currency: &str, flights: Vec<Flight>) -> Vec<Flight> {
-    let single = crate::tools::duffel::firmest_copies(flights);
+    // The currency first: a copy in another currency must not displace a
+    // kept row as the firmer one and then be dropped itself.
     let priced: Vec<Flight> =
-        single.into_iter().filter(|flight| flight.currency == currency).collect();
-    let mut kept = crate::tools::priority::undominated(priced);
+        flights.into_iter().filter(|flight| flight.currency == currency).collect();
+    let single = crate::tools::duffel::firmest_copies(priced);
+    let mut kept = crate::tools::priority::undominated(single);
+    if kept.len() > MAX_ROWS {
+        // Cut by how far each row is from good on every count, not by
+        // price: the cheapest 200 would lose the quick, direct, dear end,
+        // which is exactly what Faster and Fewer stops are pressed for.
+        // The cheapest and the quickest of all are kept whatever they
+        // score, so no later answer names a different extreme.
+        if let Some(set) = crate::tools::priority::anchors(&kept) {
+            let far = |f: &Flight| crate::tools::priority::plain_score(crate::tools::priority::costs(f, set));
+            let cheapest = kept.iter().min_by(|a, b| a.price.total_cmp(&b.price)).map(|f| f.offer_id.clone());
+            let quickest = kept
+                .iter()
+                .filter(|f| f.total_minutes.is_some())
+                .min_by_key(|f| f.total_minutes)
+                .map(|f| f.offer_id.clone());
+            let held = |f: &Flight| Some(&f.offer_id) == cheapest.as_ref() || Some(&f.offer_id) == quickest.as_ref();
+            kept.sort_by(|a, b| {
+                held(b).cmp(&held(a)).then_with(|| far(a).total_cmp(&far(b))).then_with(|| a.offer_id.cmp(&b.offer_id))
+            });
+            kept.truncate(MAX_ROWS);
+        }
+    }
     kept.sort_by(|a, b| a.price.total_cmp(&b.price).then_with(|| a.offer_id.cmp(&b.offer_id)));
-    kept.truncate(MAX_ROWS);
     kept
 }
 
@@ -620,12 +650,15 @@ mod tests {
             panic!("the run should keep 200 rows");
         };
         assert_eq!(kept.flights.len(), MAX_ROWS);
-        assert!(approx_eq(kept.flights[0].price, 100.0));
-        assert!(approx_eq(kept.flights[MAX_ROWS - 1].price, 299.0));
+        // Cut by distance from good on every count, with both extremes
+        // held: the cheapest of all and the quickest of all both survive,
+        // which a cut by price alone would not manage.
+        assert!(approx_eq(kept.flights[0].price, 100.0), "the cheapest of all is kept");
         assert!(
-            kept.flights.iter().all(|flight| flight.price < 300.0),
-            "the cap keeps the lowest prices"
+            kept.flights.iter().any(|flight| flight.total_minutes == Some(10_000 - 249)),
+            "the quickest of all is kept"
         );
+        assert!(kept.flights.windows(2).all(|pair| pair[0].price <= pair[1].price), "handed over cheapest first");
     }
 
     #[test]

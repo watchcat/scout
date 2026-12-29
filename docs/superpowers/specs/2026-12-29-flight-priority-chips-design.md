@@ -1,0 +1,309 @@
+# Flight priority chips
+
+Status: design, not yet planned or built. Written 29 December 2026.
+
+## Purpose
+
+A flight answer today names up to six flights under three headings: Cheapest,
+Fastest and Best balance. "Best balance" weighs price against total time and
+nothing else, so it cannot serve a traveller who cares most about stops, or
+about not leaving at 05:15.
+
+This adds four buttons ("chips") under a flight answer, in Telegram and in the
+web chat:
+
+    Cheaper · Faster · Fewer stops · Better hours
+
+One tap re-ranks the offers already found, with no new search and no model
+call, and answers in under a second. The choice is remembered for the account
+and applied to later searches.
+
+The question is asked after the first answer, not before it. A settings screen
+nobody opens is the UX limit the article on ranking named; a button under the
+answer the traveller is already reading does not have it.
+
+## What exists today
+
+Checked in the code on `main` at `7a50ad5`.
+
+- **Ranking is pure Rust.** `rank(flights)` in `tools/duffel.rs` filters to
+  the dominant currency, deduplicates journeys, drops dominated rows and fills
+  `Picks { cheapest, fastest, balanced }`, at most two each (`PER_GROUP`).
+- **The answer is prose from the model.** The flight desk (`ask_flights`) is a
+  sub-agent started fresh for each question. It calls `search_flights`, reads
+  the picks and notes, and writes the reply. The main agent's history holds
+  only that text.
+- **Only the picks are remembered.** `ShownFlights` keeps
+  `out.picks.all()` per conversation for 45 minutes, in memory, so a later
+  turn can bind or look up one of them. The other offers are gone when the
+  search tool returns. A measured Amsterdam–Hong Kong search had 363 journeys
+  after deduplication and remembered 5.
+- **Telegram already handles buttons.** `handle_callback` in
+  `scout-telegram/src/bot.rs` serves Add and Ignore under booking nudges,
+  with the data built and parsed in `arrivals.rs`.
+- **The web chat ties an answer to its run.** Each answer bubble carries a
+  `run_id`, used today by the Trace button and `GET /chat/runs/{id}/trace`.
+- **A run returns text only.** `RunOutcome::Answered(String)`.
+- **The account row has no preferences.** `accounts` holds `id`,
+  `created_at`, `debug` and the booking handle.
+
+## Decisions
+
+### 1. One priority, not an ordering
+
+A chip sets one priority. A fifth chip, **Balanced**, appears once a priority
+is active and clears it.
+
+A strict ordering of five dimensions with weights 16, 8, 4, 2, 1 inside the
+square gives terms scaled 256, 64, 16, 4, 1: the first rank decides nearly
+everything and the last two never change an outcome. One priority asks for
+what the arithmetic can use. A full ordering is out of scope here.
+
+### 2. Four dimensions, each on a scale that does not depend on the worst offer
+
+Today's balance scales price and time to the range of the search, so one
+expensive outlier compresses every other fare towards zero. The new scales
+are anchored on the best offer only.
+
+| Dimension | Value `x` for one flight | Range |
+|---|---|---|
+| Price | `(price − cheapest) / cheapest` | 0 and up, uncapped |
+| Time | `(minutes − quickest) / quickest`; 1.0 when no duration is stated | 0 and up, uncapped |
+| Stops | stops summed over the legs, divided by `2 × legs` | 0 to 1 |
+| Hours | the worst departure or arrival of any leg, see below | 0 to 1 |
+
+Price and time are uncapped on purpose: with a cap, a nonstop at five times
+the cheapest fare would cost the same as one at double.
+
+**Hours.** Local times, read from `departing_at_local` and
+`arriving_at_local`, which are already local to their own airports. A
+departure between 07:00 and 21:59 costs nothing; an arrival between 07:00 and
+23:00 costs nothing. Outside the window the cost rises linearly with the
+distance to the nearest edge and reaches 1.0 at four hours out. A flight's
+value is the worst of its legs' departures and arrivals. A time that does not
+parse costs nothing and is not guessed.
+
+Layover length and a change of airport between flights are not part of this
+dimension. They need data the `Connection` type would have to be checked for,
+and belong to a later design.
+
+### 3. The score
+
+    score = sqrt( Σ (w_i × x_i)² )      lower is better
+
+`w` is 2 for the chosen priority and 1 for the other three. Ties go to the
+lower price, then the offer id, so the same input always ranks the same way.
+
+The weight is a named constant and a starting value. Worked on the measured
+Amsterdam–Hong Kong search, with **Fewer stops** chosen and the hours term
+left out because the fixture has no times:
+
+| Flight | Price | Time | Stops | Score |
+|---|---|---|---|---|
+| Air France out, KLM direct back | €870.00 | 29h 05m | 1 + 0 | 0.66 |
+| Cathay Pacific nonstop | €1,272.96 | 26h 05m | 0 + 0 | 1.06 |
+| Lufthansa Group (Swiss) | €814.30 | 31h 05m | 1 + 1 | 1.07 |
+| China Southern | €616.67 | 36h 50m | 1 + 1 | 1.08 |
+
+The half-direct itinerary at €870 comes first, the nonstop at double the
+cheapest fare second. That is a defensible reading of "fewer stops first".
+The three scores below it sit within 0.02 of each other, which is the reason
+the weight must be checked against recorded searches before it ships and the
+tests must pin behaviour, not the number.
+
+### 4. What a re-ranked answer shows
+
+Three headings, no flight twice:
+
+- **Best for you** — up to three flights by score.
+- **Cheapest** — one, as an anchor.
+- **Fastest** — one, as an anchor.
+
+The anchors stay so the traveller can see what the priority costs. With no
+priority set, an answer keeps today's three headings and today's arithmetic:
+this design does not change the default ranking.
+
+### 5. Dominance over four dimensions
+
+A flight is dropped only when another is no worse on all four dimensions and
+better on at least one. Far more rows survive than under price and time
+alone. That is acceptable: the score orders the survivors, and only six are
+shown.
+
+The surviving set is also what is kept for re-ranking (decision 6), because
+the best flight under any of the four priorities is always inside it.
+
+### 6. Keep the candidates of a run, in memory, for 45 minutes
+
+A new store beside `ShownFlights`, keyed by `run_id`:
+
+    RankableRuns: run_id → { account_id, conversation_id, journey, currency,
+                             flights, at }
+
+- `flights` is the deduplicated, dominant-currency set after four-dimension
+  dominance, capped at 200 rows by score under no priority.
+- Expiry is 45 minutes, the same as `ShownFlights`, for the same reason:
+  fares go stale and a lookup re-checks them anyway.
+- It lives in memory. A pod restart empties it, and a tap then says so
+  (decision 9). Persisting offers that expire in minutes is not worth a
+  table.
+
+**One journey per run.** Chips are offered only when every search in the run
+asked for the same journey: same dates, party and cabin, with origins and
+destinations that are the same place by `metro::covers` (a search for `MIL`
+and one for `MXP` are one journey). Their offers are pooled and deduplicated.
+A run that searched several legs of a trip, or a flexible date window, gets
+no chips.
+
+### 7. The tap is answered by Rust, not by the model
+
+A tap makes no provider request and no model call. Rust re-ranks the kept set
+and renders the message itself.
+
+The alternative, sending "re-rank for fewer stops" through the agent, needs
+no new renderer but takes most of a minute, spends tokens, and counts against
+a member's 20 requests a day. An instant, free, testable answer is the whole
+point of the feature.
+
+Consequences:
+
+- **A renderer in Rust.** One function produces the message from the ranked
+  flights. Each flight is one line of facts and its itinerary strips, which
+  `Leg::itinerary` already supplies:
+
+      Ranked for fewer stops
+
+      Best for you
+      Air France, from EUR 870.00 (approximate) · 1 stop out, direct back · 29h 05m
+      AMS 10:25 26.02 ✈ CDG 1h 30m ✈ HKG 07:05 27.02
+      HKG 12:40 12.03 ✈ AMS 18:55 12.03
+
+      Cheapest
+      …
+
+- **Wording by price status stays in code.** Bookable prices are stated
+  plainly; live and approximate ones are "from", with the status named. The
+  notes `rank` writes today are instructions to the model and are not shown;
+  the renderer has its own short labels for no checked bag, separate tickets
+  and a price that cannot be paid here.
+- **The flights shown are remembered.** The re-ranked picks go into
+  `ShownFlights`, so "save the second one" in the next message can bind them
+  exactly as it can after a search.
+- **The exchange is written to the conversation.** Two turns are appended
+  under a run row of their own: the traveller's ("Fewer stops first") and
+  Scout's rendered text. The next model turn then knows what is on screen.
+- **Not counted as a request.** A tap does not count against the daily cap
+  and writes no provider usage. It is rate-limited per account.
+
+### 8. The priority is remembered and applied to the next search
+
+- A new nullable column `accounts.flight_priority` holds `cheaper`, `faster`,
+  `fewer_stops` or `better_hours`. A tap writes it; **Balanced** clears it.
+  This is a schema migration.
+- `search_flights` reads it. With a priority set, the tool's output carries a
+  `best_for_you` group in place of `balanced`, and one note telling the model
+  the ranking follows the traveller's saved priority and to say so in the
+  reply ("ranked for fewer stops first").
+- The account page shows the saved priority and a way to clear it.
+
+The priority belongs to the account that tapped, never to the conversation:
+in a shared thread, one person's taste must not re-rank another's searches.
+
+### 9. Who may tap, and what a dead button says
+
+- Only the account whose run produced the set may re-rank it. Anyone else
+  pressing the button in a shared chat is told to ask Scout themselves.
+- An expired or lost set answers: "Those fares have expired. Ask me again and
+  I'll search afresh." Nothing is re-ranked from stale data.
+- A button this build does not recognise closes the spinner and does nothing,
+  as `handle_callback` already does.
+
+## Surfaces
+
+### Core
+
+- `tools/priority.rs` (new): `Priority`, the four scales, the score,
+  four-dimension dominance, `rank_for(flights, Option<Priority>)`, and the
+  renderer.
+- `tools/rankable.rs` (new): `RankableRuns`.
+- `tools/duffel.rs`: `search_flights` adds its deduplicated offers to the
+  run's set and reads the account's priority. `rank` itself is unchanged.
+- `run.rs`: `RunOutcome::Answered` grows from a string to the text, the
+  `run_id`, and the chips to offer, if any.
+- `rerank(core, account_id, run_id, priority)`: the one entry point both
+  channels call. It checks ownership and expiry, saves the preference,
+  re-ranks, renders, remembers the picks, appends the two turns and returns
+  the text with the chips to show next.
+- `store.rs`: the column, its migration, a getter and a setter.
+- `metrics.rs`: `scout_flight_rerank_total{priority, outcome}` with outcomes
+  `ok`, `expired` and `refused`.
+
+### Telegram
+
+- The chips are an inline keyboard on the last message of a flight answer,
+  two per row. The active one is marked with a tick.
+- Callback data is `pr:<run_id>:<code>`, well inside Telegram's 64 bytes.
+  `handle_callback` learns this second family beside Add and Ignore.
+- A tap on the original answer sends the re-ranked list as a new message and
+  leaves the model's answer in place. A tap on a re-ranked message edits that
+  message, so repeated taps do not flood the chat.
+
+### Web
+
+- The stream's end frame names the chips for the run. `chat.js` draws them
+  under the bubble, beside where the Trace button goes.
+- `POST /chat/runs/{id}/rerank` with the priority returns the text and the
+  next chips. It sits behind the same session and form-token checks as
+  `/chat/messages`.
+- The first tap adds a bubble under the answer; later taps replace that
+  bubble.
+- `GET /chat/history` marks the runs whose set is still alive, so chips are
+  drawn after a reload and not under answers that can no longer be re-ranked.
+- The Telegram Mini App is the same page and needs nothing of its own.
+
+## Testing
+
+- **Scales and score.** Unit tests for each dimension, including a missing
+  duration, a time that does not parse, a return with different stops each
+  way, and an overnight arrival.
+- **Behaviour, not constants.** For example: under Fewer stops a nonstop
+  beats a one-stop at the same price; under Cheaper it does not when it costs
+  twice as much; Balanced reproduces today's picks exactly.
+- **Dominance.** A flight worse on price and time but with fewer stops
+  survives; one worse on all four does not.
+- **The renderer.** Golden text for a one-way, a return, a live price, an
+  approximate price, a self-transfer and a fare with no checked bag.
+- **The kept set.** Expiry, the 200-row cap, pooling of `MIL` with `MXP`, and
+  no chips for a multi-leg run or a flexible window.
+- **Ownership and expiry** through `rerank`, against a temporary store.
+- **Telegram.** Callback data round-trips and stays under 64 bytes; an
+  unknown family is ignored.
+- **Web.** `chat.test.mjs` covers the chip model; a route test covers the
+  form token and another account's run.
+- **Recorded searches.** The live funnel test prints, for one real search,
+  how many rows survive four-dimension dominance and the picks under each
+  priority. The weight is settled from that output before release.
+
+## Out of scope
+
+- A full ordering of priorities, or weights the traveller sets.
+- Layover length, change of airport, bags or airline preference as
+  dimensions.
+- Any model in the ranking.
+- Changing the default ranking when no priority is set.
+- Chips on flexible-date answers, multi-city trips and fare-watch messages.
+- Persisting offers across a restart.
+
+## Open questions
+
+1. **Language.** The model answers in the traveller's language; the renderer
+   writes English. Either the labels are translated for the languages Scout
+   is used in, or version one ships in English only and says so here.
+2. **Where the hours window sits.** 07:00–21:59 for departures and
+   07:00–23:00 for arrivals are a first guess, not a measurement.
+3. **Whether `Answered` changing shape touches the mirror and shared-thread
+   paths** in the web chat. Both bind the outcome today and must be read
+   before the plan is written.
+4. **Nuitee rows.** With the provider back on, a live price that cannot be
+   paid here can win "Best for you". The wording covers it, but whether a
+   bookable fare should break ties ahead of a cheaper live one is undecided.

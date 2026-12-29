@@ -127,6 +127,12 @@
   /* The trace under an answer: an admin's table, kept to the palette and
      to the bubble's width. Capped like the status box, for the same
      reason — a flight run has dozens of rows. */
+  .turns li .chips{display:flex; flex-wrap:wrap; gap:6px; margin-top:8px}
+  .turns li .chip{font:inherit; font-size:13px; padding:4px 10px; border-radius:999px; cursor:pointer;
+    background:transparent; color:var(--base1); border:1px solid var(--base01)}
+  .turns li .chip:hover{border-color:var(--base1)}
+  .turns li .chip.active{background:var(--base1); color:var(--base02); border-color:var(--base1)}
+  .turns li .chips[data-busy] .chip{opacity:.5; cursor:progress}
   .turns li .trace-btn{display:block; margin-top:6px; font-size:12px; color:var(--base01);
     background:none; border:0; padding:0; cursor:pointer; text-decoration:underline dotted}
   .trace{margin-top:8px; font-size:12.5px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;

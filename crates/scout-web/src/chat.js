@@ -75,6 +75,50 @@ function render(text) {
   return linkify(escapeHtml(text))
 }
 
+// The priority chips under a flight answer, in the order they are drawn.
+// The words are the server's (`Priority::as_str` and `label`); a word this
+// page has never heard of is simply not among them.
+const PRIORITIES = [
+  ['cheaper', 'Cheaper'],
+  ['faster', 'Faster'],
+  ['fewer_stops', 'Fewer stops'],
+  ['better_hours', 'Better hours'],
+]
+
+// The buttons a set of chips asks for: the four priorities, the one in
+// force marked, and Balanced last only while one is in force — with
+// nothing to clear there is nothing for it to do. Nothing at all when the
+// run offers no chips. Pure, so it is tested without a DOM.
+export function chipRow(chips) {
+  if (!chips || typeof chips.run_id !== 'number') return []
+  const active = typeof chips.active === 'string' ? chips.active : null
+  const row = PRIORITIES.map(([priority, label]) => ({ priority, label, active: priority === active }))
+  if (active) row.push({ priority: null, label: 'Balanced', active: false })
+  return row
+}
+
+// What the page does with the answer to a press. A ranking to show, or a
+// sentence to say — and `gone` when these chips can never work again and
+// should come off the page. A press the server never answered is a
+// sentence too, and leaves the chips where they are.
+export function afterRerank(status, body) {
+  if (status === 200 && body && typeof body.text === 'string') {
+    return { text: body.text, chips: body.chips || null }
+  }
+  const said = body && typeof body.message === 'string' ? body.message : ''
+  if (status === 410) return { notice: said || 'Those fares have expired. Ask again to search afresh.', gone: true }
+  if (status === 403 || status === 409) return { notice: said || 'That could not be re-ranked just now.', gone: false }
+  if (status === 422) return { notice: 'This page is out of date. Reload to keep going.', gone: false }
+  return { notice: 'Could not re-rank those flights. Try again in a moment.', gone: false }
+}
+
+// What the server writes down as the traveller's side of a press, so the
+// page shows the same two turns a reload would.
+export function saidByPress(priority) {
+  const found = PRIORITIES.find(([word]) => word === priority)
+  return found ? `${found[1]} first` : 'Balanced'
+}
+
 // How close to the bottom still counts as "following along". 32px rather
 // than 0 because a reader who nudged the wheel one line has not stopped
 // following, and a strict comparison would strand them a pixel short and
@@ -1669,6 +1713,100 @@ function start() {
         btn.remove()
         li.querySelector('.trace')?.remove()
       }
+    }
+  }
+
+  // Draws a turn's chips, replacing any it had. Before the Trace button
+  // and its panel, so the order under an answer is: words, chips, trace.
+  function setChips(li, chips) {
+    li.querySelector('.chips')?.remove()
+    const row = chipRow(chips)
+    if (row.length === 0) return
+    const box = node('div', 'chips')
+    for (const chip of row) {
+      const btn = node('button', chip.active ? 'chip active' : 'chip', chip.label)
+      btn.type = 'button'
+      if (chip.active) btn.setAttribute('aria-pressed', 'true')
+      btn.addEventListener('click', () => { pressChip(box, chips.run_id, chip.priority).catch(() => {}) })
+      box.append(btn)
+    }
+    li.insertBefore(box, li.querySelector('.trace-btn') || li.querySelector('.trace'))
+  }
+
+  // One press. The ranking comes back as text, written by the server with
+  // no search and no model, and is shown as the two turns the server has
+  // just saved — so what is on screen is what a reload would draw.
+  async function pressChip(box, runId, priority) {
+    if (box.dataset.busy) return
+    box.dataset.busy = '1'
+    hideNotice()
+    let status = 0
+    let body = null
+    try {
+      const res = await fetch(`/chat/runs/${runId}/rerank`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-scout-csrf': csrfToken },
+        body: JSON.stringify({ priority }),
+      })
+      status = res.status
+      body = await res.json().catch(() => null)
+    } catch {
+      // A dead network is a sentence, like any other refusal.
+    }
+    delete box.dataset.busy
+    const out = afterRerank(status, body)
+    if (out.notice) {
+      showNotice(out.notice)
+      if (out.gone) box.remove()
+      return
+    }
+    const wasFollowing = following()
+    // The chips move to the newest ranking: one live row for a run, at
+    // the bottom, where the reader is.
+    for (const old of turnsEl.querySelectorAll('.chips')) {
+      if (old === box || old.dataset.runId === String(runId)) old.remove()
+    }
+    turnsEl.append(turnElement('You', saidByPress(priority)))
+    const li = turnElement('Scout', out.text)
+    turnsEl.append(li)
+    setChips(li, out.chips)
+    const drawn = li.querySelector('.chips')
+    if (drawn) drawn.dataset.runId = String(runId)
+    // The priority is the account's, so every other row on the page now
+    // marks the same one.
+    syncActiveChip(out.chips ? out.chips.active : null)
+    follow(wasFollowing)
+  }
+
+  // Redraws every chip row for the priority now in force. Each row keeps
+  // its own run; only the mark, and whether Balanced is offered, change.
+  function syncActiveChip(active) {
+    for (const box of turnsEl.querySelectorAll('.chips[data-run-id]')) {
+      const li = box.closest('li')
+      const runId = Number(box.dataset.runId)
+      setChips(li, { run_id: runId, active })
+      const drawn = li.querySelector('.chips')
+      if (drawn) drawn.dataset.runId = String(runId)
+    }
+  }
+
+  // After a transcript is drawn: which of its answers can still be
+  // re-ranked. Asked separately from the history because the offers live
+  // in memory for 45 minutes and the history does not know about them.
+  async function refreshChips() {
+    let live = []
+    try {
+      const res = await fetch('/chat/chips')
+      if (res.ok) live = await res.json()
+    } catch {
+      // No chips is a page that still works.
+    }
+    for (const chips of Array.isArray(live) ? live : []) {
+      const li = turnsEl.querySelector(`li[data-run-id="${Number(chips.run_id)}"]`)
+      if (!li) continue
+      setChips(li, chips)
+      const drawn = li.querySelector('.chips')
+      if (drawn) drawn.dataset.runId = String(chips.run_id)
     }
   }
 
@@ -4427,6 +4565,10 @@ function start() {
     turnsEl.replaceChildren()
     for (const turn of turns) turnsEl.append(turnElement(turn.role, turn.text, turn.run_id))
     turnsEl.scrollTop = turnsEl.scrollHeight
+    // Every path that draws a transcript comes through here, so this is
+    // the one place that puts the chips back. Not awaited: the words are
+    // on screen and the chips may follow a moment later.
+    refreshChips().catch(() => {})
   }
 
   // Every thread route is a POST behind the CSRF header, and most carry no
@@ -5040,6 +5182,17 @@ function start() {
           // the turn takes the button a saved one has — over the live
           // panel, which stays. The run id is kept either way, so a later
           // `/debug on` can give this turn its button too.
+          // The chips name their own run: the trace frames that carry
+          // `liveRunId` are for a reader with debug on, and the chips are
+          // for everyone.
+          if (end.status === 'ok' && end.chips && answerLi && answerLi.isConnected && mine()) {
+            const wasFollowing = following()
+            answerLi.dataset.runId = String(end.chips.run_id)
+            setChips(answerLi, end.chips)
+            const drawn = answerLi.querySelector('.chips')
+            if (drawn) drawn.dataset.runId = String(end.chips.run_id)
+            follow(wasFollowing)
+          }
           if (typeof liveRunId === 'number' && answerLi && answerLi.isConnected && mine()) {
             answerLi.dataset.runId = String(liveRunId)
             if (debugOn && !answerLi.querySelector('.trace-btn')) {

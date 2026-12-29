@@ -74,15 +74,38 @@ pub(crate) async fn chips_for(core: &Core, account_id: i64, run_id: i64) -> Opti
     if !core.deps.rankable.offers_chips(run_id, std::time::Instant::now()) {
         return None;
     }
+    Some(Chips { run_id, active: saved_priority(core, account_id).await })
+}
+
+/// The chips to draw after a reload: one for each of this account's runs
+/// that can still be re-ranked, all naming the same saved priority.
+pub async fn live_chips(core: &Core, account_id: i64) -> Vec<Chips> {
+    let runs = core.deps.rankable.live_runs(account_id, std::time::Instant::now());
+    if runs.is_empty() {
+        return Vec::new();
+    }
+    let active = saved_priority(core, account_id).await;
+    runs.into_iter().map(|run_id| Chips { run_id, active }).collect()
+}
+
+/// What this account said matters most in a flight, for the account page.
+/// A failed read is logged and shown as none.
+pub async fn saved_priority(core: &Core, account_id: i64) -> Option<Priority> {
     let store = core.deps.store.clone();
-    let active = match blocking(move || store.flight_priority(account_id)).await {
-        Ok(active) => active,
+    match blocking(move || store.flight_priority(account_id)).await {
+        Ok(saved) => saved,
         Err(e) => {
             tracing::warn!(error = %e, account_id, "could not read a saved flight priority");
             None
         }
-    };
-    Some(Chips { run_id, active })
+    }
+}
+
+/// Back to balanced, from the account page: no ranking is drawn and no
+/// turn is written, only the next search ranks as it did before any chip.
+pub async fn clear_priority(core: &Core, account_id: i64) -> anyhow::Result<()> {
+    let store = core.deps.store.clone();
+    blocking(move || store.set_flight_priority(account_id, None)).await
 }
 
 /// Re-ranks what `run_id`'s search found for `choice`, or for balance when
@@ -353,6 +376,24 @@ mod tests {
             chips_for(&core, account_id, run_id).await,
             Some(Chips { run_id, active: Some(Priority::Faster) })
         );
+    }
+
+    #[tokio::test]
+    async fn a_reload_is_told_which_runs_still_take_a_tap_and_the_account_page_can_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _metrics, account_id, _conversation_id, run_id) = searched(&dir);
+        let other = core.store().account_for_telegram(5151).unwrap();
+
+        assert_eq!(live_chips(&core, account_id).await, vec![Chips { run_id, active: None }]);
+        assert!(live_chips(&core, other).await.is_empty());
+
+        rerank(&core, account_id, run_id, Some(Priority::BetterHours)).await.unwrap();
+        assert_eq!(live_chips(&core, account_id).await, vec![Chips { run_id, active: Some(Priority::BetterHours) }]);
+        assert_eq!(saved_priority(&core, account_id).await, Some(Priority::BetterHours));
+
+        clear_priority(&core, account_id).await.unwrap();
+        assert_eq!(saved_priority(&core, account_id).await, None);
+        assert_eq!(live_chips(&core, account_id).await, vec![Chips { run_id, active: None }]);
     }
 
     #[test]

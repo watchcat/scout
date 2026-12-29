@@ -41,6 +41,8 @@ pub fn routes(auth: AuthState) -> Router {
         .route("/chat/threads/{id}/share", post(share_thread))
         .route("/chat/debug", get(debug_state))
         .route("/chat/runs/{id}/trace", get(run_trace))
+        .route("/chat/runs/{id}/rerank", post(rerank))
+        .route("/chat/chips", get(live_chips))
         // On the router rather than threaded through individual handlers —
         // the same reason it is on `account::routes` — so a handler that
         // forgot to check it is not the one that matters.
@@ -555,6 +557,74 @@ async fn run_trace(
         Err(e) => {
             tracing::error!(error = %e, "could not read a trace");
             sorry()
+        }
+    }
+}
+
+/// The runs in this account's threads that can still be re-ranked, so a
+/// page loaded mid-conversation draws its chips again.
+async fn live_chips(axum::extract::State(auth): axum::extract::State<AuthState>, headers: HeaderMap) -> Response {
+    let account_id = match admitted_account(&auth, &headers).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    axum::Json(scout_core::rerank::live_chips(&auth.core, account_id).await).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct RerankIn {
+    /// `null` for the Balanced chip.
+    priority: Option<String>,
+}
+
+/// The status a refused tap answers with. The page words it from the
+/// body, and removes the chips on a 410 because they can never work again.
+fn rerank_status(refused: &scout_core::rerank::RerankError) -> StatusCode {
+    use scout_core::rerank::RerankError;
+    match refused {
+        RerankError::Expired => StatusCode::GONE,
+        RerankError::NotYours => StatusCode::FORBIDDEN,
+        RerankError::Busy => StatusCode::CONFLICT,
+        RerankError::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+/// A priority chip, pressed under a flight answer. Ranks what that run's
+/// search found again, with no search and no model, and answers with the
+/// text and the chips to draw under it.
+async fn rerank(
+    axum::extract::State(auth): axum::extract::State<AuthState>,
+    headers: HeaderMap,
+    axum::extract::Path(run_id): axum::extract::Path<i64>,
+    axum::extract::Json(body): axum::extract::Json<RerankIn>,
+) -> Response {
+    let account_id = match thread_caller(&auth, &headers).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let choice = match body.priority.as_deref() {
+        None => None,
+        Some(word) => match scout_core::rerank::Priority::parse(word) {
+            Some(priority) => Some(priority),
+            None => return StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+        },
+    };
+    match scout_core::rerank::rerank(&auth.core, account_id, run_id, choice).await {
+        Ok(ranked) => {
+            // The two turns are transcript like any other, so a mirrored
+            // phone gets them as it gets every answer.
+            queue_thread(&auth, account_id).await;
+            axum::Json(ranked).into_response()
+        }
+        Err(refused) => {
+            if let scout_core::rerank::RerankError::Failed(e) = &refused {
+                tracing::error!(error = %e, account_id, run_id, "a chip could not re-rank");
+            }
+            let message = match &refused {
+                scout_core::rerank::RerankError::Failed(_) => "Sorry, something went wrong. Try again in a minute.".to_string(),
+                worded => worded.to_string(),
+            };
+            (rerank_status(&refused), axum::Json(serde_json::json!({ "message": message }))).into_response()
         }
     }
 }
@@ -1610,6 +1680,40 @@ mod tests {
             post_json_with_cookie(&app, "/chat/mirror", &cookie, Some(&csrf), r#"{"on":true}"#).await;
         }
         assert_eq!(scout_core::mirror::pending(&core, 10).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_chip_needs_the_csrf_header_a_real_priority_and_a_run_that_kept_its_offers() {
+        let (app, core, _dir) = test_app_with_a_round().await;
+        let account_id = admitted(&core, "777").await;
+        let (cookie, csrf) = signed_in(account_id);
+        let press = r#"{"priority":"fewer_stops"}"#;
+
+        let res = post_json_with_cookie(&app, "/chat/runs/12/rerank", &cookie, None, press).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "any page could otherwise press it");
+
+        let res = post_json_with_cookie(&app, "/chat/runs/12/rerank", &cookie, Some(&csrf), r#"{"priority":"shortest"}"#).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Nothing was searched in run 12, which is what a restart looks like too.
+        let res = post_json_with_cookie(&app, "/chat/runs/12/rerank", &cookie, Some(&csrf), press).await;
+        assert_eq!(res.status(), StatusCode::GONE);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["message"], "Those fares have expired. Ask me again and I'll search afresh.");
+        assert_eq!(scout_core::rerank::saved_priority(&core, account_id).await, None, "a refused tap saves nothing");
+
+        let res = post_json_with_cookie(&app, "/chat/runs/12/rerank", &cookie, Some(&csrf), r#"{"priority":null}"#).await;
+        assert_eq!(res.status(), StatusCode::GONE, "Balanced is a tap like the others");
+    }
+
+    #[test]
+    fn each_refusal_has_a_status_the_page_can_tell_apart() {
+        use scout_core::rerank::RerankError;
+        assert_eq!(super::rerank_status(&RerankError::Expired), StatusCode::GONE);
+        assert_eq!(super::rerank_status(&RerankError::NotYours), StatusCode::FORBIDDEN);
+        assert_eq!(super::rerank_status(&RerankError::Busy), StatusCode::CONFLICT);
+        assert_eq!(super::rerank_status(&RerankError::Failed(anyhow::anyhow!("x"))), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[tokio::test]

@@ -22,6 +22,7 @@ pub fn routes(auth: AuthState) -> Router {
         .route("/account", get(account))
         .route("/account/link/email", post(link_email))
         .route("/account/shared/off", post(shared_off))
+        .route("/account/flight-priority/clear", post(clear_flight_priority))
         .route("/sign-out", post(sign_out))
         // The same layer the other half carries: a `POST` from somebody
         // else's page is refused before the handler sees it.
@@ -94,6 +95,7 @@ async fn account(
         note: note(&landed.linked),
         base_url: auth.cfg.base_url.trim_end_matches('/'),
         shared: &shared,
+        flight_priority: scout_core::rerank::saved_priority(&auth.core, account_id).await.map(|p| p.phrase()),
     }))
     .into_response()
 }
@@ -189,6 +191,26 @@ async fn shared_off(
             tracing::error!(error = %e, account_id, "could not turn a shared conversation off");
             return sorry();
         }
+    }
+    see_other("/account")
+}
+
+/// Back to balanced. The chips set a priority from under an answer; this
+/// is where it can be unset with no flight answer on screen.
+async fn clear_flight_priority(
+    State(auth): State<AuthState>,
+    headers: HeaderMap,
+    Form(form): Form<Token>,
+) -> Response {
+    let Some(account_id) = signed_in_as(&auth, &headers) else {
+        return see_other("/sign-in");
+    };
+    if !session::csrf_ok_for(&auth.cfg.session_key, &form.csrf, account_id) {
+        return stale_form();
+    }
+    if let Err(e) = scout_core::rerank::clear_priority(&auth.core, account_id).await {
+        tracing::error!(error = %e, account_id, "could not clear a flight priority");
+        return sorry();
     }
     see_other("/account")
 }
@@ -307,6 +329,26 @@ mod tests {
         // out. `session.rs` pins the three attributes; this pins that the
         // header a real response emits is the prefixed one.
         assert!(set.starts_with("__Host-scout_session="), "the emitted cookie lost its prefix");
+    }
+
+    #[tokio::test]
+    async fn clearing_the_flight_priority_needs_a_session_and_the_forms_token() {
+        let (app, core, _dir) = test_app().await;
+        let out = post_with_cookie(&app, "/account/flight-priority/clear", "", "csrf=x").await;
+        assert_eq!(out.headers()["location"], "/sign-in");
+
+        let SignIn::Queued { account_id } = identity::sign_in(&core, "email", "a@example.com").await.unwrap() else {
+            panic!("no round is open, so this should have queued");
+        };
+        let cookie = crate::session::mint(TEST_KEY, account_id, DAY);
+        let out = post_with_cookie(&app, "/account/flight-priority/clear", &cookie, "csrf=not-the-token").await;
+        assert_ne!(out.status(), StatusCode::SEE_OTHER, "a form from somewhere else changes nothing");
+
+        let csrf = form_token(&app, &cookie).await;
+        let out = post_with_cookie(&app, "/account/flight-priority/clear", &cookie, &format!("csrf={csrf}")).await;
+        assert_eq!(out.status(), StatusCode::SEE_OTHER);
+        assert_eq!(out.headers()["location"], "/account");
+        assert_eq!(scout_core::rerank::saved_priority(&core, account_id).await, None);
     }
 
     #[tokio::test]

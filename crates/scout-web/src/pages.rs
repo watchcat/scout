@@ -441,6 +441,9 @@ pub struct Account<'a> {
     pub base_url: &'a str,
     /// The account's public links, newest first.
     pub shared: &'a [SharedRow<'a>],
+    /// What this account's flight answers are ranked for, as a phrase
+    /// ("fewer stops"), or `None` when they are balanced.
+    pub flight_priority: Option<&'a str>,
 }
 
 /// Where you stand, what proves it, and how to leave.
@@ -560,6 +563,25 @@ pub fn account(a: &Account) -> String {
             .collect()
     };
 
+    // Only when one is set: balanced is how everyone starts, and a card
+    // saying so would be a setting with nothing to do.
+    let flights = match a.flight_priority {
+        Some(phrase) => format!(
+            r#"  <div class="card" style="margin:18px 0">
+    <label>Flights</label>
+    <form method="post" action="/account/flight-priority/clear">
+      <input type="hidden" name="csrf" value="{csrf}">
+      <p style="margin:0 0 10px">Flight answers are ranked for {phrase} first. You chose that from the buttons under an answer.</p>
+      <button class="btn quiet" type="submit">Back to balanced</button>
+    </form>
+  </div>
+"#,
+            csrf = a.csrf,
+            phrase = escape(phrase),
+        ),
+        None => String::new(),
+    };
+
     shell(
         "Your account",
         &format!(
@@ -571,7 +593,7 @@ pub fn account(a: &Account) -> String {
 {add}  <div class="card" style="margin:18px 0">
     <label>Shared conversations</label>
 {shared}  </div>
-  <form method="post" action="/sign-out">
+{flights}  <form method="post" action="/sign-out">
     <input type="hidden" name="csrf" value="{csrf}">
     <button class="btn ghost" type="submit">Sign out</button>
   </form>"#,
@@ -799,7 +821,7 @@ mod tests {
                      telegram_refused(), sorry(),
                      account(&Account { member: true, kinds: &kinds, chat_url: None,
                                         widget: None, csrf: "c", note: None,
-                                        base_url: "https://example.com", shared: &[] })] {
+                                        base_url: "https://example.com", shared: &[], flight_priority: None })] {
             assert!(!page.contains("__BODY__"), "a page rendered with no body");
             assert!(!page.contains("__TITLE__"), "a page rendered with no title");
             assert!(page.contains("</html>"));
@@ -823,6 +845,7 @@ mod tests {
             note: None,
             base_url: "https://example.com",
             shared: &[],
+            flight_priority: None,
         }
     }
 
@@ -1011,6 +1034,7 @@ mod tests {
                 note: None,
                 base_url: base,
                 shared: &shared,
+                flight_priority: None,
             })
         };
         let harmless = page("beans", "AAAAAAAAAAAAAAAAAAAAAA", "17 December 2026", "https://example.com");
@@ -1070,6 +1094,20 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_flight_priority_is_shown_with_a_way_back_and_balanced_shows_nothing() {
+        let email = kinds(&["email"]);
+        let balanced = account(&member(&email));
+        assert!(!balanced.contains("/account/flight-priority/clear"));
+        assert!(!balanced.contains("ranked for"));
+
+        let set = account(&Account { flight_priority: Some("fewer stops"), csrf: "TOKEN", ..member(&email) });
+        assert!(set.contains("Flight answers are ranked for fewer stops first."), "{set}");
+        let form = &set[set.find("/account/flight-priority/clear").unwrap()..];
+        assert!(form[..form.find("</form>").unwrap()].contains(r#"name="csrf" value="TOKEN""#), "the form carries its token");
+        assert!(form.contains("Back to balanced"));
+    }
+
+    #[test]
     fn a_shared_title_on_the_account_page_cannot_become_markup() {
         let shared = [SharedRow { token: "AAAAAAAAAAAAAAAAAAAAAA", title: Some("<img src=x>"), shared_on: "17 December 2026", turns: 1 }];
         let html = account(&Account {
@@ -1081,6 +1119,7 @@ mod tests {
             note: None,
             base_url: "https://example.com",
             shared: &shared,
+            flight_priority: None,
         });
         assert!(html.contains("&lt;img src=x&gt;"));
         assert!(!html.contains("<img"));

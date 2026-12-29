@@ -212,6 +212,18 @@ impl RankableRuns {
         })
     }
 
+    /// The runs of one account that can be re-ranked right now, oldest
+    /// first: what a page reloaded mid-conversation draws chips under.
+    pub fn live_runs(&self, account_id: i64, now: Instant) -> Vec<i64> {
+        // Collected before `offers_chips` is asked: it takes the map's
+        // lock again, and a lock held across that is a deadlock.
+        let mut mine: Vec<i64> =
+            self.runs.iter().filter(|e| e.value().account_id == account_id).map(|e| *e.key()).collect();
+        mine.retain(|run_id| self.offers_chips(*run_id, now));
+        mine.sort_unstable();
+        mine
+    }
+
     /// The kept set, for the account that owns it. Counts one tap.
     pub fn take(&self, run_id: i64, account_id: i64, now: Instant) -> Taken {
         let mut entry = match self.runs.get_mut(&run_id) {
@@ -371,6 +383,22 @@ mod tests {
         let mut other_cabin = journey("MIL");
         other_cabin.cabin_class = "business".to_string();
         assert!(!journey("MIL").same_as(&other_cabin));
+    }
+
+    #[test]
+    fn the_live_runs_are_this_accounts_and_only_those_still_rankable() {
+        let runs = RankableRuns::default();
+        let now = Instant::now();
+        let two = || vec![flight(1, 100.0, 600, 0, "10:00"), flight(2, 200.0, 500, 0, "10:00")];
+        runs.add(15, 7, 9, Some(journey("MIL")), "EUR", two(), now);
+        runs.add(12, 7, 9, Some(journey("MIL")), "EUR", two(), now);
+        runs.add(13, 8, 4, Some(journey("MIL")), "EUR", two(), now);
+        runs.add(14, 7, 9, None, "EUR", two(), now);
+
+        assert_eq!(runs.live_runs(7, now), vec![12, 15]);
+        assert_eq!(runs.live_runs(8, now), vec![13]);
+        assert!(runs.live_runs(7, now + KEEP_FOR + Duration::from_secs(1)).is_empty());
+        assert!(runs.live_runs(99, now).is_empty());
     }
 
     #[test]

@@ -1477,3 +1477,66 @@ test('a row is marked only when the thread has a live link', () => {
   assert.equal(sharedMark({ shared: 1 }), 'Shared: 1 public link')
   assert.equal(sharedMark({ shared: 3 }), 'Shared: 3 public links')
 })
+
+// Priority chips under a flight answer.
+{
+  const { chipRow, afterRerank, saidByPress } = await import('./chat.js')
+
+  test('a run with no priority in force draws the four chips and no Balanced', () => {
+    const row = chipRow({ run_id: 12, active: null })
+    assert.deepEqual(row.map((c) => c.label), ['Cheaper', 'Faster', 'Fewer stops', 'Better hours'])
+    assert.ok(row.every((c) => !c.active))
+    assert.deepEqual(row.map((c) => c.priority), ['cheaper', 'faster', 'fewer_stops', 'better_hours'])
+  })
+
+  test('the priority in force is marked and Balanced is offered to clear it', () => {
+    const row = chipRow({ run_id: 12, active: 'fewer_stops' })
+    assert.deepEqual(row.filter((c) => c.active).map((c) => c.label), ['Fewer stops'])
+    assert.deepEqual(row.at(-1), { priority: null, label: 'Balanced', active: false })
+    assert.equal(row.length, 5)
+  })
+
+  test('no chips, or chips that name no run, draw nothing', () => {
+    assert.deepEqual(chipRow(null), [])
+    assert.deepEqual(chipRow(undefined), [])
+    assert.deepEqual(chipRow({ active: 'cheaper' }), [])
+  })
+
+  test('a priority this page has never heard of marks nothing and still offers a way back', () => {
+    const row = chipRow({ run_id: 12, active: 'shortest_layover' })
+    assert.ok(row.slice(0, 4).every((c) => !c.active))
+    assert.equal(row.at(-1).label, 'Balanced')
+  })
+
+  test('a ranking is shown with the chips that came with it', () => {
+    const chips = { run_id: 12, active: 'faster' }
+    assert.deepEqual(afterRerank(200, { text: 'Ranked for a shorter journey', chips }), { text: 'Ranked for a shorter journey', chips })
+    assert.deepEqual(afterRerank(200, { text: 'x' }), { text: 'x', chips: null })
+  })
+
+  test('expired fares say so in the server\'s words and take the chips away', () => {
+    assert.deepEqual(afterRerank(410, { message: 'Those fares have expired. Ask me again.' }), {
+      notice: 'Those fares have expired. Ask me again.',
+      gone: true,
+    })
+    assert.equal(afterRerank(410, null).gone, true)
+    assert.ok(afterRerank(410, null).notice.length > 0)
+  })
+
+  test('a refusal that may pass keeps the chips', () => {
+    for (const status of [403, 409]) {
+      const out = afterRerank(status, { message: 'One moment.' })
+      assert.deepEqual(out, { notice: 'One moment.', gone: false })
+    }
+    assert.equal(afterRerank(422, null).gone, false)
+    assert.equal(afterRerank(500, { message: 'x' }).notice, 'Could not re-rank those flights. Try again in a moment.')
+    assert.equal(afterRerank(0, null).gone, false, 'a dead network')
+    assert.equal(afterRerank(200, { nothing: true }).gone, false, 'a 200 with no text is not a ranking')
+  })
+
+  test('a press is written down the way the server writes it', () => {
+    assert.equal(saidByPress('fewer_stops'), 'Fewer stops first')
+    assert.equal(saidByPress('cheaper'), 'Cheaper first')
+    assert.equal(saidByPress(null), 'Balanced')
+  })
+}

@@ -1,7 +1,9 @@
 # Flight priority chips
 
-Status: design agreed 29 December 2026; the plan is
-`docs/superpowers/plans/2026-12-29-flight-priority-chips.md`. Not built.
+Status: built on branch `feat/priority-chips`, 29 December 2026, from the plan
+`docs/superpowers/plans/2026-12-29-flight-priority-chips.md`. See "Changed
+while it was built" at the end. The priority weight has not yet been checked
+against a live search.
 
 ## Purpose
 
@@ -313,3 +315,40 @@ The web chat's mirror sends a thread's transcript to Telegram through an
 outbox. A mirrored answer carries no chips in this version: the chips belong
 to the channel the question was asked in. The two turns a tap appends are
 transcript like any other and are mirrored as text.
+
+## Changed while it was built
+
+- **The web page shows every press as two turns.** The design had the first
+  press add a bubble and later presses replace it. The server writes a
+  You turn and a Scout turn for each press, so the page now appends both
+  each time and moves the chips to the newest ranking. What is on screen is
+  then exactly what a reload draws. Telegram still edits its ranking message
+  in place.
+- **A reload asks for its chips separately.** The design put the chips on
+  each turn of `GET /chat/history`. They are served by `GET /chat/chips`
+  instead, which lists the account's runs that can still be ranked. The
+  transcript type is shared with the mirror and the shared-thread pages and
+  did not need to change.
+- **After a reload the chips sit under the original answer**, not under the
+  last ranking: a ranking is saved under a run of its own, and the offers
+  hang off the search's run.
+- **A run's outcome is read in six places, not four.** `move_check.rs` and
+  the trips route also bind it.
+- **The daily cap needed no change.** It counts rows in the request log, and
+  a press writes none. A test pins it.
+- **A press is not rate-limited per account.** One kept set answers 30
+  presses and then tells the traveller to ask again, which bounds it without
+  a second limiter.
+- **`rank_for` is given a one-way's stops as the whole scale.** One stop on a
+  one-way costs 0.5, the same as a stop each way on a return. The spec's
+  worked table is a return.
+- **The schema step is 37.**
+
+## Not yet done
+
+- **The weight is unmeasured.** `PRIORITY_WEIGHT` is 2.0 and is pinned only by
+  the worked example. The ignored test `live_funnel_of_one_search` now prints
+  the four rankings for a real search; it has not been run since, because it
+  makes one Duffel and one Ignav request per route.
+- **No test drives a press through a real Telegram update or a browser.** The
+  handler's decisions are tested as functions; the handler itself is not.

@@ -306,6 +306,16 @@ and putting them in one list without saying so is how a comparison lies.
   of them quote the same flights the row is listed once, at the firmer
   price, and Rust says so loudly when a fare that cannot be paid undercuts
   one that can
+- **Say what matters most, after the answer.** Under a flight answer sit
+  four buttons: Cheaper, Faster, Fewer stops, Better hours. One press ranks
+  the offers already found for that priority and answers at once: no new
+  search, no model, and it does not count as a request. The answer leads
+  with up to three flights under *Best for you* and keeps one Cheapest and
+  one Fastest beside them, so what the choice costs stays in view. The
+  priority is remembered for the account and the next search is ranked for
+  it; *Balanced* under any answer, or the account page, clears it. The
+  buttons appear when the question was one journey, and work for 45
+  minutes, which is as long as the fares are worth anything
 - **Booking links** open the airline's own page with the flight already
   selected. The fare is re-checked at that moment, and a price that moved
   since it was quoted is reported rather than glossed over. For a Nuitee
@@ -1072,7 +1082,7 @@ findings and guidance, never its own prose as fact. A desk takes no longer
 than the run has left, and its report reaches the wrap-up if the run is cut
 short. The flight desk is `flights.rs`; the shop desk is `shops.rs`.
 
-The tests pin all of it: `cargo test --workspace` runs **2,281 tests** with
+The tests pin all of it: `cargo test --workspace` runs **2,341 tests** with
 HTTP mocked via wiremock and DuckDB on temp files. No network, no API keys,
 no flakiness. The schema migration that moved every table onto account ids
 was rehearsed against a copy of the live database before it ran on the real
@@ -1242,7 +1252,7 @@ keeps to and where each number came from.
 ## Development
 
 ```bash
-cargo test --workspace      # 2,281 tests across five crates, no network
+cargo test --workspace      # 2,341 tests across five crates, no network
 node --test 'crates/scout-web/src/*.test.mjs'  # the chat client's own tests
 cargo clippy --workspace --all-targets  # clean
 cargo sweep --maxsize 15000 # target/ back under 15 GB (it reached 50); the next build refills what it needs

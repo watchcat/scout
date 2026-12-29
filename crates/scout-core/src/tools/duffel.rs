@@ -2553,6 +2553,16 @@ mod tests {
         dedupe_itineraries(&mut rows, &mut Vec::new(), &currency);
         println!("one row per journey: {}", rows.len());
         println!("undominated: {}", rows.iter().filter(|f| !is_dominated(f, &rows)).count());
+        // What a tap on a priority would be answered with, from the same
+        // offers: how many are kept for it, and the message for each.
+        let kept = crate::tools::priority::undominated(rows.clone());
+        println!("undominated on price, time, stops and hours: {}", kept.len());
+        for priority in crate::tools::priority::Priority::ALL {
+            if let Some(picks) = crate::tools::priority::rank_for(&kept, priority) {
+                println!("----\n{}", crate::tools::priority_text::render(&picks));
+            }
+        }
+        println!("----");
         let ranked = rank(flights).unwrap();
         let picks = &ranked.picks;
         println!("picked: {}", picks.cheapest.len() + picks.fastest.len() + picks.balanced.len());

@@ -517,6 +517,49 @@ what `rank` returns for them.
 `rank` also writes the note "the cheapest option takes 8h 20m longer than
 the quickest, which costs 130.00 EUR more".
 
+### 4.2a Ranked for one priority
+
+A traveller can say what matters most, and the ranking above gives way to
+one that weighs four things, not two. This is `tools/priority.rs`.
+
+Each flight gets four costs, each 0 at its best:
+
+| Cost | How it is measured |
+|---|---|
+| Price | `(price − cheapest) / cheapest`, uncapped |
+| Time | `(minutes − quickest) / quickest`, uncapped; 1.0 when no duration is stated |
+| Stops | stops over all legs, divided by `2 × legs`, at most 1.0 |
+| Hours | the worst departure or arrival of any leg: nothing from 07:00 to 22:00 for a departure and 06:00 to 22:00 for an arrival, rising to 1.0 four hours outside |
+
+Price and time are measured from the best offer and not scaled to the
+range of the search, so one very dear flight no longer flattens the
+difference between all the others. They are uncapped so that a nonstop at
+five times the cheapest fare does not cost the same as one at double.
+
+The score is `sqrt(Σ (w × cost)²)`, with `w = 2` for the priority chosen
+and 1 for the other three; lower is better, ties go to the lower price.
+A flight is dropped only when another is no worse on all four costs and
+better on one.
+
+The answer has up to three flights under **Best for you**, then one
+**Cheapest** and one **Fastest** not already named. There is no Best
+balance in it.
+
+It is reached two ways:
+
+- **A press on a chip** under a flight answer. `search_flights` keeps every
+  comparable offer of its run in memory for 45 minutes
+  (`tools/rankable.rs`), and `rerank` ranks that set again and writes the
+  reply itself (`tools/priority_text.rs`). No provider and no model is
+  asked. Chips are offered only when every search in the run was the same
+  journey: same dates, party and cabin, with `MIL` and `MXP` counted as one
+  place. A flexible window or a trip of several legs gets none.
+- **A saved priority.** The press is remembered on the account, and the
+  next `search_flights` hands the model a `best_for_you` group in place of
+  `balanced`, with a note saying what it was ranked for.
+
+With no priority saved, everything in 4.1 and 4.2 is unchanged.
+
 ### 4.3 The notes
 
 Price alone hides things. The search adds a sentence to `notes` for each of

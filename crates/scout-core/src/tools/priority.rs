@@ -92,13 +92,20 @@ impl Priority {
     }
 }
 
-/// How much heavier the chosen dimension weighs than the other three.
+/// How much heavier price, time or stops weighs than the other three
+/// when it is the traveller's priority.
 ///
-/// A starting value: it puts the half-direct €870 itinerary first under
-/// Fewer stops on the measured Hong Kong search, but the three scores
-/// below it sit within 0.02 of each other, so this must be checked against
-/// recorded searches before it ships. Tests pin behaviour, not the number.
-pub const PRIORITY_WEIGHT: f64 = 2.0;
+/// Measured on two live searches (Amsterdam–Hong Kong and
+/// Amsterdam–Barcelona, 28 Feb–14 Mar 2027). At 2 Cheaper listed an €869
+/// fare above a bookable €630 one, and €142 above €139; at 3 both come out
+/// in price order, and Faster and Fewer stops pick the same flights as at 2.
+pub const PRIORITY_WEIGHT: f64 = 3.0;
+/// The same for Better hours, which gets less.
+///
+/// The hours cost is zero for any journey that keeps to the window however
+/// long it is, so at 3 it put a 42h 35m journey first on the Hong Kong
+/// search. At 2 it only breaks near ties.
+pub const HOURS_WEIGHT: f64 = 2.0;
 /// Minutes outside the comfortable window at which the hours cost is 1.0.
 pub const HOURS_FULL_COST_MINUTES: f64 = 240.0;
 /// How many flights "Best for you" holds.
@@ -253,7 +260,7 @@ pub fn score(costs: Costs, priority: Priority) -> f64 {
         Priority::Cheaper => (weight, 1.0, 1.0, 1.0),
         Priority::Faster => (1.0, weight, 1.0, 1.0),
         Priority::FewerStops => (1.0, 1.0, weight, 1.0),
-        Priority::BetterHours => (1.0, 1.0, 1.0, weight),
+        Priority::BetterHours => (1.0, 1.0, 1.0, HOURS_WEIGHT),
     };
     ((price * costs.price).powi(2)
         + (time * costs.time).powi(2)
@@ -540,10 +547,14 @@ mod tests {
     }
 
     #[test]
-    fn the_chosen_dimension_weighs_twice_as_much() {
+    fn the_chosen_dimension_weighs_more_and_hours_less_than_the_rest() {
         let one_stop = Costs { price: 0.0, time: 0.0, stops: 0.5, hours: 0.0 };
-        assert_close(score(one_stop, Priority::FewerStops), 1.0);
+        assert_close(score(one_stop, Priority::FewerStops), 0.5 * PRIORITY_WEIGHT);
         assert_close(score(one_stop, Priority::Cheaper), 0.5);
+        let late = Costs { price: 0.0, time: 0.0, stops: 0.0, hours: 0.5 };
+        assert_close(score(late, Priority::BetterHours), 0.5 * HOURS_WEIGHT);
+        assert_close(score(late, Priority::Faster), 0.5);
+        const { assert!(HOURS_WEIGHT < PRIORITY_WEIGHT) };
     }
 
     #[test]

@@ -2561,6 +2561,24 @@ mod tests {
         // offers: how many are kept for it, and the message for each.
         let kept = crate::tools::priority::undominated(rows.clone());
         println!("undominated on price, time, stops and hours: {}", kept.len());
+        // Each contender's four costs, so another weight can be tried on
+        // paper without another search.
+        if let Some(set) = crate::tools::priority::anchors(&kept) {
+            for f in &kept {
+                let c = crate::tools::priority::costs(f, set);
+                println!(
+                    "cost|{}|{:.2}|{}|{:?}|{:.4}|{:.4}|{:.4}|{:.4}",
+                    f.airline,
+                    f.price,
+                    f.total_minutes.unwrap_or(0),
+                    f.price_status,
+                    c.price,
+                    c.time,
+                    c.stops,
+                    c.hours
+                );
+            }
+        }
         for priority in crate::tools::priority::Priority::ALL {
             if let Some(picks) = crate::tools::priority::rank_for(&kept, priority) {
                 println!("----\n{}", crate::tools::priority_text::render(&picks));

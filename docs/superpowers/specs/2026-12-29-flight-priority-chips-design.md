@@ -2,8 +2,8 @@
 
 Status: built on branch `feat/priority-chips`, 29 December 2026, from the plan
 `docs/superpowers/plans/2026-12-29-flight-priority-chips.md`. See "Changed
-while it was built" at the end. The priority weight has not yet been checked
-against a live search.
+while it was built" at the end. The priority weight was measured on two live
+searches on 30 December 2026 and changed; see "Measured" below.
 
 ## Purpose
 
@@ -94,25 +94,24 @@ and belong to a later design.
 
     score = sqrt( Σ (w_i × x_i)² )      lower is better
 
-`w` is 2 for the chosen priority and 1 for the other three. Ties go to the
+`w` is 3 for a chosen price, time or stops, 2 for chosen hours, and 1 for the
+other three. Ties go to the
 lower price, then the offer id, so the same input always ranks the same way.
 
-The weight is a named constant and a starting value. Worked on the measured
+The weights are named constants. Worked on the measured
 Amsterdam–Hong Kong search, with **Fewer stops** chosen and the hours term
 left out because the fixture has no times:
 
 | Flight | Price | Time | Stops | Score |
 |---|---|---|---|---|
-| Air France out, KLM direct back | €870.00 | 29h 05m | 1 + 0 | 0.66 |
+| Air France out, KLM direct back | €870.00 | 29h 05m | 1 + 0 | 0.86 |
 | Cathay Pacific nonstop | €1,272.96 | 26h 05m | 0 + 0 | 1.06 |
-| Lufthansa Group (Swiss) | €814.30 | 31h 05m | 1 + 1 | 1.07 |
-| China Southern | €616.67 | 36h 50m | 1 + 1 | 1.08 |
+| Lufthansa Group (Swiss) | €814.30 | 31h 05m | 1 + 1 | 1.55 |
+| China Southern | €616.67 | 36h 50m | 1 + 1 | 1.56 |
 
 The half-direct itinerary at €870 comes first, the nonstop at double the
 cheapest fare second. That is a defensible reading of "fewer stops first".
-The three scores below it sit within 0.02 of each other, which is the reason
-the weight must be checked against recorded searches before it ships and the
-tests must pin behaviour, not the number.
+The tests pin behaviour, not the number.
 
 ### 4. What a re-ranked answer shows
 
@@ -386,11 +385,26 @@ Left as they are, knowingly:
 - `RankableRuns::add` reads and then writes. Tool calls in a run are
   sequential today, so nothing races it.
 
+## Measured
+
+Two live return searches, 28 February to 14 March 2027, one Duffel and one
+Ignav request each, run twice: Amsterdam–Hong Kong (351 journeys, 12
+contenders) and Amsterdam–Barcelona (594 journeys, 11 contenders, all direct).
+
+- **Cheaper was wrong at 2.** Hong Kong listed €616, €869, €762, with a
+  bookable €630 fare left out; Barcelona listed €142 before €139. At 3 both
+  come out in price order: €616, €630, €616 and €139, €142, €147.
+- **Faster and Fewer stops pick the same flights at 2 and 3.** On Barcelona
+  they change nothing against no priority, which is right: every flight is
+  direct and within 30 minutes of the rest.
+- **Better hours stays at 2.** At 3 it put a 42h 35m journey first on Hong
+  Kong, because a journey inside the window costs nothing on hours however
+  long it is. At 2 it leaves Hong Kong as it is with no priority.
+
+So `PRIORITY_WEIGHT` is 3.0 and `HOURS_WEIGHT` is 2.0. This is two routes on
+one pair of dates, not a tuning.
+
 ## Not yet done
 
-- **The weight is unmeasured.** `PRIORITY_WEIGHT` is 2.0 and is pinned only by
-  the worked example. The ignored test `live_funnel_of_one_search` now prints
-  the four rankings for a real search; it has not been run since, because it
-  makes one Duffel and one Ignav request per route.
 - **No test drives a press through a real Telegram update or a browser.** The
   handler's decisions are tested as functions; the handler itself is not.
